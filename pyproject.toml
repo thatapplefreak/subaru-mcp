@@ -1,0 +1,41 @@
+[project]
+name = "subaru-mcp"
+version = "0.1.0"
+description = "Personal MCP server for a Subaru through MySubaru Connected Services"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "fastmcp>=4.2.6",
+    "subarulink>=0.7.21,<0.8",  # car.py uses its private connection object
+]
+
+[project.scripts]
+subaru-mcp = "subaru_mcp.server:main"
+subaru-mcp-login = "subaru_mcp.login:main"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
+ignore = ["S603", "S607"]  # `op read` is run with a fixed argv, no shell
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106"]

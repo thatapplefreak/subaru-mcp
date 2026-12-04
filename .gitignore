@@ -1,0 +1,21 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets never belong in the repo
+.env
+*.env
+secrets*
+device_id
+wake_log.json
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
