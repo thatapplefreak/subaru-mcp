@@ -279,7 +279,7 @@ async def test_remote_start_failure_says_it_may_have_started(controls, controlle
     with pytest.raises(CarError) as raised:
         await controls.remote_start("Full Heat")
     assert raised.value.code == errors.UNCONFIRMED
-    assert "often starts" in raised.value.message
+    assert "the engine starts even when" in raised.value.message
     assert "Do not send it again" in raised.value.message
     assert sent(controller) == ["remote_start:Full Heat"]
 

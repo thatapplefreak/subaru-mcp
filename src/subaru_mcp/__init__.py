@@ -1,1 +1,1 @@
-"""Personal MCP server for a Subaru through MySubaru Connected Services."""
+"""MCP server for a Subaru through MySubaru Connected Services."""

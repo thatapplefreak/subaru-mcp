@@ -31,7 +31,7 @@ async def test_status_reads_cached_data_without_waking(car, controller):
         "average_mpg": 27.4,
     }
     assert snapshot["locks"]["all_locked"] is True
-    assert snapshot["location"]["latitude"] == 41.4993
+    assert snapshot["location"]["latitude"] == 39.9440
     assert snapshot["location"]["valid"] is True
     assert snapshot["location"]["reported_at"].startswith("2026-12-0")
     assert snapshot["warning_lights"] == {

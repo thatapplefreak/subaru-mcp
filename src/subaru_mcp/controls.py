@@ -197,7 +197,8 @@ class Controls:
             send,
             prepare=resolve,
             unconfirmed=(
-                "On 2026 Outbacks the engine often starts even when MySubaru reports this. "
+                "On some cars (reported on 2026 Outbacks) the engine starts even when MySubaru "
+                "reports this. "
                 "Do not send it again. Check `status`, or look at the car."
             ),
         )

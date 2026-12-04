@@ -31,16 +31,16 @@ from subaru_mcp.redact import install_log_scrubbing
 _LOGGER = logging.getLogger(__name__)
 
 INSTRUCTIONS = """\
-Read-only access to Byron's Subaru through MySubaru Connected Services.
+Access to the owner's Subaru through MySubaru Connected Services.
 
 - Use `status` (or the focused `fuel`, `tire_pressure`, `odometer`, `lock_status`)
   for every question. These read the snapshot cached on Subaru's servers and do
   not wake the car.
 - `capabilities`, `maintenance`, `software_updates`, `remote_activity` and
   `valet_and_alerts` also read Subaru's servers only and never wake the car.
-- `refresh_status` and `locate` wake the car and drain its 12V battery. The car
-  is driven rarely, so only call them when the user explicitly asks for fresh
-  data. They are limited by a wake budget.
+- `refresh_status` and `locate` wake the car and drain its 12V battery, which
+  matters most on a car that sits for days. Only call them when the user
+  explicitly asks for fresh data. They are limited by a wake budget.
 - Always tell the user when the data was last reported by the car
   (`data_freshness`). Cached data can be days old.
 - Errors look like `[CODE] message`. `UNSUPPORTED` means the vehicle or its plan
@@ -318,7 +318,7 @@ def main(argv: list[str] | None = None) -> None:
         "--transport",
         choices=("stdio", "http"),
         default=os.environ.get("SUBARU_MCP_TRANSPORT", "stdio"),
-        help="stdio for a local client (default); http for the Claude apps via a tunnel",
+        help="stdio for a local client (default); http for remote clients through a tunnel",
     )
     args = parser.parse_args(argv)
 

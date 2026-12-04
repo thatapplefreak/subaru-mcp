@@ -53,8 +53,8 @@ RESPONSES = {
             "tirePressureFrontRightPsi": 35.0,
             "tirePressureRearLeftPsi": 33.2,
             "tirePressureRearRightPsi": None,
-            "latitude": 41.4993,
-            "longitude": -81.6944,
+            "latitude": 39.9440,
+            "longitude": -75.1280,
         },
     },
     "/service/g2/condition/execute.json": {
@@ -85,7 +85,7 @@ RESPONSES = {
     "/service/g2/locate/execute.json": {
         "success": True,
         "errorCode": None,
-        "data": {"result": {"latitude": 41.4993, "longitude": -81.6944}},
+        "data": {"result": {"latitude": 39.9440, "longitude": -75.1280}},
     },
     "/vehicleHealth.json": {
         "success": True,

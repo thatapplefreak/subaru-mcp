@@ -43,7 +43,7 @@ def vehicle_info() -> dict:
     return {
         sc.VEHICLE_MODEL_YEAR: "2026",
         sc.VEHICLE_MODEL_NAME: "Outback",
-        sc.VEHICLE_NAME: "Byron's Outback",
+        sc.VEHICLE_NAME: "My Outback",
         sc.VEHICLE_FEATURES: ["g4", "TPMS_MIL", "DOOR_LU_STAT", "RES", "TIF_35", "TIR_33"],
         sc.VEHICLE_SUBSCRIPTION_FEATURES: ["COMPANION_PLUS"],
         sc.VEHICLE_SUBSCRIPTION_STATUS: "ACTIVE",
@@ -71,8 +71,8 @@ def vehicle_info() -> dict:
             sc.LOCK_REAR_LEFT_STATUS: sc.LOCK_LOCKED,
             sc.LOCK_REAR_RIGHT_STATUS: sc.LOCK_LOCKED,
             sc.LOCK_BOOT_STATUS: sc.LOCK_LOCKED,
-            sc.LATITUDE: 41.4993,
-            sc.LONGITUDE: -81.6944,
+            sc.LATITUDE: 39.9440,
+            sc.LONGITUDE: -75.1280,
             sc.LOCATION_VALID: True,
         },
         sc.VEHICLE_HEALTH: {

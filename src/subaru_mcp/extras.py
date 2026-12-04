@@ -130,8 +130,8 @@ def enrich_snapshot(snapshot: dict, raw: dict) -> None:
         snapshot["location"]["reported_at"] = reported
 
     # subarulink 0.7.21 takes the fuel level from the "condition" reply, whose other
-    # numbers were stale on this car (odometer 969 against a true 2,524). Upstream has
-    # since switched to vehicleStatus.json as the more reliable source; do the same.
+    # numbers were stale on the car this was checked against (the odometer was well
+    # behind). Upstream has since switched to vehicleStatus.json; do the same.
     fuel = ((raw.get("vehicleStatus") or {}).get("data") or {}).get("remainingFuelPercent")
     if isinstance(fuel, (int, float)) and not isinstance(fuel, bool):
         snapshot["fuel"]["remaining_percent"] = float(fuel)

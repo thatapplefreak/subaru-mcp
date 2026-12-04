@@ -1,29 +1,65 @@
 # subaru-mcp
 
-Personal MCP server for a 2026 Subaru Outback (g4 telematics) through MySubaru
-Connected Services, built on [`subarulink`](https://github.com/G-Two/subarulink)
-and [FastMCP](https://gofastmcp.com).
+An [MCP](https://modelcontextprotocol.io) server that lets an AI assistant read,
+and carefully control, one Subaru through MySubaru Connected Services. It is
+built on [`subarulink`](https://github.com/G-Two/subarulink) and
+[FastMCP](https://gofastmcp.com).
 
-**Status:** read tools and flag-gated controls, over stdio or over HTTP with
-GitHub sign-in. Controls are off by default and **have never been run against
-the car**: they are tested with mocks only, and the first live run of each is a
-manual step. HTTP mode has been run on loopback only; it has not yet been
-reached through a tunnel or added to the Claude app.
+- **Reads by default.** Fuel, odometer, tires, doors, locks, location,
+  maintenance and more, from the copy cached on Subaru's servers. The car is
+  not woken.
+- **Wakes are rationed.** Asking the car for fresh data drains its 12V battery,
+  so it sits behind a budget.
+- **Controls are opt-in.** Lock, unlock, remote start and the rest do not exist
+  until you turn them on, and unlock needs a second flag.
+- **Never open to the internet without sign-in.** Over HTTP, one GitHub account
+  is allowed and nothing else.
+
+> **Unofficial, and it acts on a real car.** This project is not affiliated
+> with or endorsed by Subaru. Subaru publishes no API, so it can break without
+> notice, and using it may be against the MySubaru terms. It can unlock doors
+> and start an engine: read [Controls](#controls-off-by-default) before
+> enabling them. You use it at your own risk.
+
+## Status
+
+Built for and run against one car: a 2026 Outback (g4 telematics, USA,
+Companion+ plan).
+
+| | |
+|---|---|
+| Run live | Every read tool, `refresh_status`, `remote_start` and `remote_stop` (both confirmed by the car). HTTP mode through Tailscale Funnel, from the Claude apps and from Grok Bot. |
+| Mocks only so far | `lock`, `unlock`, `horn`, `lights`, `save_climate_preset`, `delete_climate_preset`. `locate` uses the same wake as `refresh_status` but has not been called live. |
+| Untested | Any other model, year or country. Other cars `subarulink` supports should work for reads. Electric-vehicle charging is not exposed. |
+
+An account with more than one vehicle is refused: no tool takes or returns a VIN.
+
+## Requirements
+
+- Linux (or WSL) with Python 3.14 and [`uv`](https://docs.astral.sh/uv/).
+- A MySubaru account with one vehicle. Remote commands and waking the car need
+  a plan with remote services (Companion+) and the account PIN.
+- Optional: the [1Password CLI](https://developer.1password.com/docs/cli/) for
+  secrets. For HTTP mode: a GitHub account and a tunnel that provides public
+  HTTPS, such as Tailscale Funnel.
 
 ## Setup
 
 ```sh
+git clone https://github.com/thatapplefreak/subaru-mcp
+cd subaru-mcp
 uv sync
 ```
 
 ### 1. Secrets
 
 The server needs `SUBARU_USERNAME`, `SUBARU_PASSWORD` and `SUBARU_PIN` when it
-first connects. They live in 1Password and are fetched with `op read`, using a
-**service account** so the server can start unattended.
+first connects. The recommended home for them is 1Password, fetched with
+`op read` through a **service account** so the server can start unattended.
 
-`~/.config/subaru-mcp/secrets.env` (or the path in `SUBARU_MCP_ENV_FILE`) holds
-the service account token and three references, never the MySubaru values:
+Copy [`deploy/secrets.env.example`](deploy/secrets.env.example) to
+`~/.config/subaru-mcp/secrets.env` (or the path in `SUBARU_MCP_ENV_FILE`). It
+holds the service account token and references, never the MySubaru values:
 
 ```sh
 OP_SERVICE_ACCOUNT_TOKEN=ops_...
@@ -48,10 +84,10 @@ Other ways to supply the values:
 
 - Variables already in the process environment win over the file, so
   `op run --env-file <refs> -- uv run subaru-mcp` also works.
-- Plain values instead of `op://` references work too, as a fallback without
-  1Password.
+- Plain values instead of `op://` references work too, without 1Password.
 
-`SUBARU_PIN` is optional. Without it cached reads work and waking the car does not.
+`SUBARU_PIN` is optional. Without it cached reads work; waking the car and
+commands do not.
 
 ### 2. Log in once (2FA)
 
@@ -67,17 +103,17 @@ because Subaru's PIN check is a locate command that wakes the car.
 
 Keep the device ID file. A new one forces 2FA again.
 
-### 3. Use it from Claude Code
+### 3. Use it locally (stdio)
 
-`.mcp.json` registers the stdio server as `subaru`. Start Claude Code in this
-directory and approve the server. With `op run`, change the command in
-`.mcp.json` accordingly.
+`.mcp.json` registers the stdio server as `subaru` for Claude Code: start
+Claude Code in this directory and approve the server. Any other MCP client
+that launches a command can run `uv run subaru-mcp` the same way.
 
-### 4. Use it from the Claude apps (HTTP mode)
+### 4. Use it remotely (HTTP mode)
 
 ```
-Claude app ──https──> Tailscale Funnel ──http──> 127.0.0.1:8765 (this server, in WSL)
-                                                   └─ sign-in ──> GitHub OAuth app
+MCP client ──https──> tunnel (Tailscale Funnel) ──http──> 127.0.0.1:8765 (this server)
+                                                            └─ sign-in ──> GitHub OAuth app
 ```
 
 The server always listens on `127.0.0.1`; that is not configurable. It refuses
@@ -86,29 +122,33 @@ OAuth app secrets are all present.
 
 **Who gets in.** One GitHub account, matched by numeric ID *and* login, checked
 at sign-in and again on every request. A signed-in client can only be sent back
-to Claude's own callback URLs or to a loopback port (Claude Code), so a crafted
-sign-in link cannot deliver a token elsewhere.
+to an address on a fixed list (Claude's callback URLs and loopback ports by
+default), so a crafted sign-in link cannot deliver a token elsewhere.
 
-Settings (`~/.config/subaru-mcp/server.env`, no secrets):
+Settings go in `~/.config/subaru-mcp/server.env`, copied from
+[`deploy/server.env.example`](deploy/server.env.example). No secrets belong there.
 
 | Variable | |
 |---|---|
-| `SUBARU_MCP_BASE_URL` | The Funnel URL, `https://<machine>.<tailnet>.ts.net`. No path. |
+| `SUBARU_MCP_BASE_URL` | The tunnel's public URL, `https://<machine>.<tailnet>.ts.net`. No path. |
 | `SUBARU_MCP_PORT` | Loopback port. Default `8765`. |
 | `SUBARU_MCP_GITHUB_LOGIN`, `SUBARU_MCP_GITHUB_USER_ID` | The allowed account. `gh api user --jq .id` prints the ID. |
 
-Secrets (`secrets.env`, as `op://` references): `SUBARU_MCP_GITHUB_CLIENT_ID`,
-`SUBARU_MCP_GITHUB_CLIENT_SECRET`. The key that signs this server's own tokens
-is generated on first start in `~/.local/state/subaru-mcp/oauth_signing_key`.
+Secrets (in `secrets.env`, as `op://` references or plain values):
+`SUBARU_MCP_GITHUB_CLIENT_ID`, `SUBARU_MCP_GITHUB_CLIENT_SECRET`. The key that
+signs this server's own tokens is generated on first start in
+`~/.local/state/subaru-mcp/oauth_signing_key`.
 
-Setup:
+Steps:
 
 1. **GitHub OAuth app.** github.com > Settings > Developer settings > OAuth Apps >
    New. Homepage URL: the base URL. Authorization callback URL:
-   `<base URL>/auth/callback`. Store the client ID and a new client secret in
-   1Password where the two references point.
-2. **Service.** Link and start the unit. It is a symlink, so the copy in the repo
-   stays the one in use:
+   `<base URL>/auth/callback`. Store the client ID and a new client secret
+   where the two references point.
+2. **Service.** [`deploy/subaru-mcp.service`](deploy/subaru-mcp.service) is a
+   systemd user unit. It assumes the repository is at `~/code/subaru-mcp` and
+   that `op` is on the `PATH` it sets; edit both if yours differ. Link it, so
+   the copy in the repository stays the one in use, and start it:
 
    ```sh
    systemctl --user link ~/code/subaru-mcp/deploy/subaru-mcp.service
@@ -117,14 +157,19 @@ Setup:
    ```
 
    After editing the unit file: `systemctl --user daemon-reload && systemctl --user restart subaru-mcp`.
-   After changing the code: `systemctl --user restart subaru-mcp`.
-3. **Tunnel.** In the Tailscale admin console enable HTTPS certificates and
-   Funnel for this machine, then on Windows: `tailscale funnel --bg 8765`.
+   After changing the code or `server.env`: `systemctl --user restart subaru-mcp`.
+   Logs: `journalctl --user -u subaru-mcp -f`.
+3. **Tunnel.** With Tailscale: enable HTTPS certificates and Funnel for the
+   machine in the admin console, then run `tailscale funnel --bg 8765` (on
+   Windows itself if the server runs in WSL with mirrored networking).
    Do this last: it is the step that makes the server reachable from the internet.
-4. **Claude.** Settings > Connectors > Add custom connector, URL
+4. **Client.** In Claude: Settings > Connectors > Add custom connector, URL
    `<base URL>/mcp`. Sign in with GitHub when prompted.
 
 To cut off access at once: `tailscale funnel reset`, or stop the service.
+
+Expect internet scanners to probe the public URL within hours. They get `401`
+or `404`.
 
 #### Other clients (Grok Bot and others)
 
@@ -165,7 +210,7 @@ in with GitHub when it asks. Three things to know:
 | `valet_and_alerts` | No | Valet mode, boundary, speed and curfew alert settings. |
 | `refresh_status`, `locate` | **Yes** | Drain the 12V battery. Share one wake budget. |
 
-Every result carries `data_freshness`: when the car last reported and how old
+Every snapshot carries `data_freshness`: when the car last reported and how old
 that is. Errors are `[CODE] message`, for example `[UNSUPPORTED]`,
 `[WAKE_BUDGET]`, `[DEVICE_2FA_REQUIRED]`, `[AUTH_FAILURE]`.
 
@@ -179,15 +224,20 @@ No tool takes or returns a VIN.
 | `SUBARU_ENABLE_UNLOCK=true` | With the flag above, also adds `unlock` (all doors, driver's door, or tailgate). Does nothing alone. |
 
 Only the literal word `true` enables a flag. Without it the tools are not
-registered at all, so clients cannot see or call them.
+registered at all, so clients cannot see or call them. The flags apply to every
+client connected to the server.
 
-- Every control is marked destructive, so clients ask before running it.
+- Every control is marked destructive, which asks clients to confirm before
+  running it. Whether a client does is up to that client: check yours.
 - Success is reported only when the car confirms. Otherwise the result is
   `[UNCONFIRMED]` and the command is never retried.
 - `remote_start(preset_name)` needs an exact preset name (case ignored). On a
   mismatch nothing is sent and the real names are listed.
-- **2026 Outback quirk:** remote start often starts the engine while MySubaru
-  reports failure. The error says so and tells the client not to resend.
+- **2026 Outback quirk:** remote start can start the engine while MySubaru
+  reports failure. The error says so and tells the client not to resend. Treat
+  `[UNCONFIRMED]` as "the engine may be running".
+- **Never remote start in an enclosed space.** If you automate it, do not let
+  the automation close a garage door after a start it could not confirm.
 - Commands have their own budget: `SUBARU_COMMAND_COOLDOWN_SECONDS` (default 30,
   minimum 10) and `SUBARU_COMMAND_DAILY_CAP` (default 20), logged in
   `~/.local/state/subaru-mcp/command_log.json`.
@@ -195,7 +245,7 @@ registered at all, so clients cannot see or call them.
   cooling can only be set in the MySubaru app.
 - Not implemented: valet mode, boundary/speed/curfew alerts, send-destination and
   trip logging. `subarulink` has no code for them and their request formats are
-  unverified. See `docs/mysubaru-api.md`.
+  unverified. See [`docs/mysubaru-api.md`](docs/mysubaru-api.md).
 
 ### Wake budget
 
@@ -214,8 +264,13 @@ is charged when it is sent, even if the car never answers.
   responses, the VIN and the PIN. Clients get a fixed message per error code.
 - Every log record is scrubbed (VIN, PIN, credentials, tokens, cookies), and
   `subarulink` logging is held at WARNING because its DEBUG output prints the PIN.
+- Each tool call and its outcome is logged, without arguments, as an audit trail.
 - A rejected password is not retried until restart, to avoid locking the account.
 - 2FA only happens in `subaru-mcp-login`, never inside a tool call.
+- There is no generic "send this request" tool, and extra reads go through a
+  fixed allowlist of GET paths.
+
+To report a security problem, see [`SECURITY.md`](SECURITY.md).
 
 ## Development
 
@@ -228,16 +283,21 @@ uv run ruff check . && uv run ruff format --check .
 
 `tests/test_subarulink_contract.py` runs the real `subarulink` package against
 canned JSON and asserts that a cached `status` read requests read endpoints only.
+`subarulink` is pinned below 0.8 because the extra reads use its private
+connection object; that test fails if an upgrade changes it.
 
 Never run live lock, unlock, remote start, horn or lights from tests or
 automation. Live smoke tests are cached `status` only. In tests the fake
 controller fails any test that reaches a command without opting in.
 
+Never put a VIN, a login, a PIN, a token or a cookie in an issue, a pull
+request or a test. Test data uses made-up values.
+
 ## API notes
 
 [`docs/mysubaru-api.md`](docs/mysubaru-api.md) records what the MySubaru API
-returns for this car: feature codes, every endpoint checked, what is not
-available, and the command paths for milestone 3.
+returns for a 2026 Outback: feature codes, every endpoint checked, what is not
+available, and the command paths.
 
 ## g4 caveats
 
@@ -245,3 +305,20 @@ available, and the command paths for milestone 3.
 g4 behaviour is still being characterized. If Subaru's reply is missing a field
 `subarulink` expects, `status` returns what it could read and sets
 `data_freshness.partial`.
+
+## Acknowledgements
+
+- [`G-Two/subarulink`](https://github.com/G-Two/subarulink), which does the
+  real work of talking to MySubaru, and the
+  [Home Assistant Subaru integration](https://github.com/G-Two/homeassistant-subaru)
+  issue tracker for 2026 Outback reports.
+- [`alex-savin/go-mysubaru`](https://github.com/alex-savin/go-mysubaru) for
+  endpoint paths.
+- [`elderibeiro/subaru-starlink-mcp-grokbot`](https://github.com/elderibeiro/subaru-starlink-mcp-grokbot)
+  for safety patterns.
+
+Subaru, MySubaru and STARLINK are trademarks of Subaru Corporation.
+
+## License
+
+[MIT](LICENSE).

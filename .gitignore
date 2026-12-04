@@ -9,12 +9,19 @@ wheels/
 # Virtual environments
 .venv
 
-# Secrets never belong in the repo
+# Secrets and runtime state never belong in the repo
 .env
 *.env
 secrets*
+!*.env.example
 device_id
 wake_log.json
+command_log.json
+oauth_signing_key
+
+# Local, per-machine assistant settings
+.claude/settings.local.json
+CLAUDE.local.md
 
 # Tooling
 .pytest_cache/

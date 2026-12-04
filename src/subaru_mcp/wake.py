@@ -1,9 +1,10 @@
 """Wake budget: limits how often the car's telematics unit is woken.
 
-Every wake draws on the 12V battery, and this car sits for long stretches. The
-budget is a cooldown between wakes plus a cap per rolling 24 hours. It is
-persisted so a restart does not reset it, and an attempt is charged when the
-request is sent, because a request that later fails may still have woken the car.
+Every wake draws on the 12V battery, which a car that sits for long stretches
+cannot spare. The budget is a cooldown between wakes plus a cap per rolling 24
+hours. It is persisted so a restart does not reset it, and an attempt is charged
+when the request is sent, because a request that later fails may still have
+woken the car.
 """
 
 from __future__ import annotations

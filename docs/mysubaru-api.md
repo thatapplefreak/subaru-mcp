@@ -1,13 +1,15 @@
 # MySubaru API notes (2026 Outback, g4)
 
-What the MySubaru mobile API returns for this car, checked on 2026-12-03 with
-`subarulink` 0.7.21 against API version `g2v33`. Subaru publishes no API, so all
-of this can change without notice.
+What the MySubaru mobile API returns for one 2026 Outback (USA, Companion+),
+checked on 2026-12-03 with `subarulink` 0.7.21 against API version `g2v33`.
+Subaru publishes no API, so all of this can change without notice, and another
+model, year or plan may answer differently.
 
 Sources:
 
-- **Live**: read-only GETs against the real account. No command was sent and the
-  car was not woken. The account's activity log showed zero remote events afterwards.
+- **Live**: read-only GETs against a real account. No command was sent and the
+  car was not woken while the endpoints were surveyed. The account's activity log
+  showed zero remote events afterwards.
 - **`subarulink`** source and `DEVELOPERS.md`.
 - **`alex-savin/go-mysubaru`**: about 100 endpoint paths taken from the MySubaru
   Android app. Its paths are useful; several of its response shapes are guesses
@@ -50,7 +52,7 @@ Inferred from the name only, not confirmed: `RTGU` (tailgate unlock), `RHSB`
 
 `DOOR_LU_STAT` is **absent**, yet lock status is reported. subarulink treats that
 as "unofficially supported" and warns it may read `UNKNOWN` after a remote lock
-or unlock. Check this the first time a control is used.
+or unlock. Not yet checked: no lock or unlock has been sent from this project.
 
 Plan: `subscriptionFeatures` = `COMPANION`, `Retail4`, `COMPANION_PLUS`.
 
@@ -61,7 +63,7 @@ Plan: `subscriptionFeatures` = `COMPANION`, `Retail4`, `COMPANION_PLUS`.
 | Path | Gives |
 |---|---|
 | `/vehicleStatus.json` | Odometer, fuel %, range, average mpg, tire pressures, door and lock states, windows, ignition, position, report time |
-| `/service/g2/condition/execute.json` | Doors, locks, windows, report time. **Its odometer, range and tire numbers were stale** (969 mi against a true 2,524), so only its door, lock and window fields are trusted |
+| `/service/g2/condition/execute.json` | Doors, locks, windows, report time. **Its odometer, range and tire numbers were stale** (the odometer was well behind the true reading), so only its door, lock and window fields are trusted |
 | `/service/g2/locate/execute.json` | Last position with its own timestamp |
 | `/vehicleHealth.json` | 19 warning systems, each on or off |
 | `/service/g2/climatePresetSettings/fetch.json` | Built-in climate presets |
@@ -125,9 +127,12 @@ appointments, roadside assistance, token and `/micro/` endpoints.
 
 ## Commands
 
-**No command has been sent to the car from this project.** Everything below is
-from source code, not from a live call. All car commands need the PIN and wake
-the car.
+The paths and notes below are from source code. All car commands need the PIN
+and wake the car.
+
+Run live so far, each once, on 2026-12-03: `refresh_status`, `remote_start` and
+`remote_stop`. All three were confirmed by the car (the start after 43 seconds,
+the stop after 5). Nothing else in the table has been sent to a car.
 
 ### Implemented in `controls.py`, through subarulink
 
@@ -167,6 +172,7 @@ HA issue #164 (open): on 2026 Outbacks the engine starts but the API often
 reports failure, with `NegativeAcknowledge:ignitionIsOn`, `TimeframePassed:null`
 or no completion message. Lock and lights were reported fine. A `remote_start`
 tool must therefore treat an unconfirmed result as "unknown, check status", never
-retry on its own, and never claim the start failed.
+retry on its own, and never claim the start failed. The one live start from this
+project was reported as a success, so the failure is not seen every time.
 
 Without a PIN, commands fail with `SXM40012` (HA issue #158).
