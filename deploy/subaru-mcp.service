@@ -1,0 +1,28 @@
+# systemd user unit. Install it as a symlink, so edits here take effect without copying:
+#   systemctl --user link ~/code/subaru-mcp/deploy/subaru-mcp.service
+#   systemctl --user enable --now subaru-mcp
+# After editing this file:   systemctl --user daemon-reload && systemctl --user restart subaru-mcp
+# After changing the code:   systemctl --user restart subaru-mcp
+# Logs: journalctl --user -u subaru-mcp -f
+[Unit]
+Description=subaru-mcp: MCP server for the Subaru (HTTP on loopback, GitHub sign-in)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/code/subaru-mcp
+# Non-secret settings: public URL, port, the allowed GitHub account, control flags.
+EnvironmentFile=%h/.config/subaru-mcp/server.env
+# `op` must be on PATH: secrets are 1Password references resolved at start.
+Environment=PATH=/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/code/subaru-mcp/.venv/bin/subaru-mcp --transport http
+Restart=on-failure
+RestartSec=15
+# Exit status 2 means "refused to start unprotected or misconfigured". Restarting
+# would not fix that, and each start asks 1Password for the secrets again.
+RestartPreventExitStatus=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

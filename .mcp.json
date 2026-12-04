@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "subaru": {
+      "command": "uv",
+      "args": ["run", "subaru-mcp"]
+    }
+  }
+}

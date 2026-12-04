@@ -1,0 +1,208 @@
+"""Streamable HTTP with GitHub sign-in, for the Claude apps.
+
+The server listens on loopback only; a tunnel (Tailscale Funnel) carries public
+HTTPS to it. Nothing here starts or configures the tunnel.
+
+Access model: this server is an OAuth proxy in front of one GitHub OAuth app.
+An MCP client is sent to GitHub to sign in, and gets a token from this server
+only if the GitHub account is the single allowed one. That check runs again on
+every request, so removing the account from the allowlist cuts access at once.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+from urllib.parse import urlsplit
+
+import fastmcp
+from fastmcp import FastMCP
+from fastmcp.server.auth import OAuthProxy
+from fastmcp.server.auth.auth import AccessToken
+from fastmcp.server.auth.providers.github import GitHubTokenVerifier
+
+from subaru_mcp import errors
+from subaru_mcp.config import (
+    HTTP_HOST,
+    OAuthSecrets,
+    Settings,
+    ensure_private_dir,
+    load_oauth_secrets,
+    load_or_create_signing_key,
+)
+from subaru_mcp.errors import CarError
+
+_LOGGER = logging.getLogger(__name__)
+
+MCP_PATH = "/mcp"
+GITHUB_AUTHORIZE = "https://github.com/login/oauth/authorize"
+GITHUB_TOKEN = "https://github.com/login/oauth/access_token"  # noqa: S105 (a URL)
+# Sign-in only needs to learn who the user is.
+GITHUB_SCOPES = ["read:user"]
+
+# Where a signed-in client may be sent back to. Anything else is refused, so a
+# crafted sign-in link cannot deliver a token to someone else's server.
+# Source: claude.com/docs/connectors/building/authentication (read 2026-12-03).
+CLAUDE_REDIRECT_URIS = [
+    "https://claude.ai/api/mcp/auth_callback",  # Claude web, desktop, mobile
+    "https://claude.com/api/mcp/auth_callback",  # announced future home of the same
+    "http://localhost:*/callback",  # Claude Code, loopback on any port
+    "http://127.0.0.1:*/callback",
+]
+# xAI's Grok Bot. Only with SUBARU_MCP_ALLOW_GROKBOT=true. xAI publishes no list;
+# these two come from Grok Bot forum threads (read 2026-12-03), where they are the
+# values operators were told to allow. Its older grokbot:// callback is no longer sent.
+GROKBOT_REDIRECT_URIS = [
+    "https://www.cursor.com/agents/mcp/oauth/callback",
+    "cursor://anysphere.cursor-mcp/oauth/callback",
+]
+
+
+def _extra_redirect_problem(uri: str) -> str | None:
+    """Why an operator-supplied callback is unacceptable, or None if it is fine."""
+    parts = urlsplit(uri)
+    if "*" in uri:
+        return "wildcards are not allowed"
+    if not parts.scheme or not (parts.netloc or parts.path):
+        return "it is not a full URL"
+    if parts.scheme in ("javascript", "data", "file", "vbscript"):
+        return "that scheme can never be a callback"
+    if parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1"):
+        return "plain http is only allowed for localhost"
+    if parts.username or parts.password:
+        return "it must not contain credentials"
+    return None
+
+
+def allowed_redirect_uris(settings: Settings) -> list[str]:
+    allowed = list(CLAUDE_REDIRECT_URIS)
+    if settings.allow_grokbot:
+        allowed += GROKBOT_REDIRECT_URIS
+    allowed += [uri for uri in settings.extra_redirect_uris if uri not in allowed]
+    return allowed
+
+
+class AllowlistedGitHubVerifier(GitHubTokenVerifier):
+    """Accept a GitHub token only from one account, matched by ID and login.
+
+    The numeric ID is what identifies the account; a login can be renamed and
+    later claimed by someone else. Requiring both fails closed if either changes.
+    """
+
+    def __init__(self, *, login: str, user_id: int, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._login = login.casefold()
+        self._user_id = str(user_id)
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        verified = await super().verify_token(token)
+        if verified is None:
+            return None
+        claims = verified.claims or {}
+        login = str(claims.get("login") or "").casefold()
+        if str(claims.get("sub")) != self._user_id or login != self._login:
+            _LOGGER.warning("Refused a GitHub sign-in from an account that is not allowed")
+            return None
+        return verified
+
+
+def public_host(settings: Settings) -> str:
+    return urlsplit(settings.base_url or "").netloc
+
+
+def validate_http_settings(settings: Settings) -> None:
+    """Refuse to serve HTTP unless everything that protects it is configured."""
+    problems = []
+    parts = urlsplit(settings.base_url or "")
+    if not settings.base_url:
+        problems.append("SUBARU_MCP_BASE_URL is not set (the tunnel's public https URL)")
+    elif parts.scheme != "https" or not parts.netloc or parts.path or parts.query:
+        problems.append("SUBARU_MCP_BASE_URL must look like https://host with no path")
+    if not settings.github_login:
+        problems.append("SUBARU_MCP_GITHUB_LOGIN is not set")
+    if not settings.github_user_id:
+        problems.append("SUBARU_MCP_GITHUB_USER_ID is not set (the account's numeric ID)")
+    for uri in settings.extra_redirect_uris:
+        if reason := _extra_redirect_problem(uri):
+            problems.append(f"SUBARU_MCP_EXTRA_REDIRECT_URIS entry {uri!r} is refused: {reason}")
+    if problems:
+        raise CarError(
+            errors.AUTH_NOT_CONFIGURED,
+            "HTTP mode is refused because it would not be protected: " + "; ".join(problems) + ".",
+        )
+
+
+def build_auth(settings: Settings, oauth: OAuthSecrets, signing_key: str) -> OAuthProxy:
+    validate_http_settings(settings)
+    # Keep the proxy's encrypted state (client registrations, upstream tokens)
+    # under this app's private state directory instead of FastMCP's default.
+    ensure_private_dir(settings.oauth_state_dir)
+    fastmcp.settings.home = settings.oauth_state_dir
+
+    return OAuthProxy(
+        upstream_authorization_endpoint=GITHUB_AUTHORIZE,
+        upstream_token_endpoint=GITHUB_TOKEN,
+        upstream_client_id=oauth.client_id,
+        upstream_client_secret=oauth.client_secret,
+        token_verifier=AllowlistedGitHubVerifier(
+            login=settings.github_login or "",
+            user_id=settings.github_user_id or 0,
+            required_scopes=GITHUB_SCOPES,
+            cache_ttl_seconds=300,  # otherwise every MCP request costs two GitHub API calls
+        ),
+        base_url=settings.base_url,
+        issuer_url=settings.base_url,
+        allowed_client_redirect_uris=allowed_redirect_uris(settings),
+        jwt_signing_key=signing_key,
+        require_authorization_consent=True,
+    )
+
+
+def load_auth(settings: Settings) -> OAuthProxy:
+    """Read the OAuth secrets and build the provider. Raises if anything is missing."""
+    validate_http_settings(settings)
+    return build_auth(settings, load_oauth_secrets(settings), load_or_create_signing_key(settings))
+
+
+def host_rules(settings: Settings) -> dict[str, Any]:
+    """Only answer requests addressed to the public name or to loopback itself."""
+    return {
+        "host_origin_protection": True,
+        "allowed_hosts": [
+            public_host(settings),
+            f"127.0.0.1:{settings.http_port}",
+            f"localhost:{settings.http_port}",
+        ],
+        "allowed_origins": [settings.base_url or ""],
+    }
+
+
+def http_app(server: FastMCP, settings: Settings) -> Any:
+    """The ASGI app, as served. Used by tests to exercise it without a socket."""
+    return server.http_app(path=MCP_PATH, **host_rules(settings))
+
+
+def run_http(server: FastMCP, settings: Settings) -> None:
+    if server.auth is None:
+        # Belt and braces: main() never gets here without auth, and must not.
+        raise CarError(errors.AUTH_NOT_CONFIGURED, "Refusing to serve HTTP without auth.")
+    _LOGGER.info(
+        "Serving MCP on http://%s:%d%s for %s",
+        HTTP_HOST,
+        settings.http_port,
+        MCP_PATH,
+        settings.base_url,
+    )
+    _LOGGER.info(
+        "Sign-in may return to: Claude%s%s",
+        ", Grok Bot" if settings.allow_grokbot else "",
+        f", plus {len(settings.extra_redirect_uris)} extra" if settings.extra_redirect_uris else "",
+    )
+    server.run(
+        transport="http",
+        host=HTTP_HOST,
+        port=settings.http_port,
+        path=MCP_PATH,
+        show_banner=False,
+        **host_rules(settings),
+    )
