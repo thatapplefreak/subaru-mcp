@@ -8,7 +8,9 @@ Rules every command follows:
 
 * The car must have remote services, a PIN must be configured, and a previously
   rejected PIN blocks everything (three bad PINs lock the MySubaru account).
-* Each command is charged to a command budget before it is sent.
+* Each command starts on a fresh MySubaru session (see ``Car._ensure_session``),
+  so a stale one cannot fail it, and is charged to a command budget before it
+  is sent.
 * Success is reported only when subarulink says the car confirmed it. Anything
   else is ``UNCONFIRMED``: the command is never retried here.
 """
@@ -28,7 +30,7 @@ import subarulink.const as sc
 from subaru_mcp import errors
 from subaru_mcp.car import Car
 from subaru_mcp.config import Settings
-from subaru_mcp.errors import CarError
+from subaru_mcp.errors import CarError, log_detail
 from subaru_mcp.wake import WakeBudget
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,6 +63,16 @@ SEAT_HEAT = {
 # Subaru's rejection reasons look like "NegativeAcknowledge:ignitionIsOn". Only text
 # of that shape is passed on; the rest of the exception can hold the VIN.
 _REASON_RE = re.compile(r"\b([A-Za-z]{3,40}:[A-Za-z0-9]{1,40})\s*$")
+
+
+# Raised before a command leaves for the car: a wrong PIN, or no plan for it.
+_DEFINITELY_NOT_SENT = (
+    subarulink.InvalidPIN,
+    subarulink.PINLockoutProtect,
+    subarulink.VehicleNotSupported,
+    subarulink.InvalidCredentials,
+    subarulink.IncompleteCredentials,
+)
 
 
 def _reason(exc: BaseException) -> str:
@@ -121,10 +133,22 @@ class Controls:
                 async with asyncio.timeout(COMMAND_TIMEOUT):
                     confirmed = await send(ctrl, vin)
             except (subarulink.RemoteServiceFailure, TimeoutError) as exc:
-                _LOGGER.warning("Command %s: not confirmed (%s)", name, type(exc).__name__)
+                _LOGGER.warning("Command %s: not confirmed (%s)", name, log_detail(exc))
                 raise CarError(
                     errors.UNCONFIRMED,
                     f"The car did not confirm `{name}`.{_reason(exc)} {unconfirmed}",
+                ) from None
+            except _DEFINITELY_NOT_SENT:
+                raise
+            except subarulink.SubaruException as exc:
+                # MySubaru failed somewhere between accepting the request and reporting
+                # its result. Whether the car acted is unknown, so it must not read as
+                # a plain failure that a client would retry.
+                car.distrust_session()
+                _LOGGER.warning("Command %s: MySubaru error (%s)", name, log_detail(exc))
+                raise CarError(
+                    errors.UNCONFIRMED,
+                    f"MySubaru returned an error while `{name}` was being sent. {unconfirmed}",
                 ) from None
             if not confirmed:
                 _LOGGER.warning("Command %s: not confirmed", name)

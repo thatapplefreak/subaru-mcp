@@ -8,6 +8,12 @@ This module only reads:
 * ``update`` asks the car to report fresh status and location. It wakes the
   telematics unit, so it sits behind the wake budget.
 
+Every operation starts on a MySubaru session no older than ``SESSION_MAX_AGE``.
+Subaru drops an unused session after about half an hour, long before subarulink's
+own four-hour re-login, and answers an expired one with HTTP 401, which
+subarulink's session check raises instead of recovering from. Until the four
+hours were up, every call failed. See ``docs/mysubaru-api.md``.
+
 No control command (lock, unlock, engine, horn, lights, charge) is called here.
 The VIN stays inside this class and never appears in a return value.
 """
@@ -27,7 +33,7 @@ import subarulink.const as sc
 
 from subaru_mcp import errors, extras
 from subaru_mcp.config import Credentials, Settings, load_credentials, load_device_id
-from subaru_mcp.errors import CarError, translate
+from subaru_mcp.errors import CarError, log_detail, translate
 from subaru_mcp.redact import register_secret
 from subaru_mcp.wake import WakeBudget
 
@@ -36,6 +42,9 @@ _LOGGER = logging.getLogger(__name__)
 FETCH_TIMEOUT = 90  # seconds, cached read from Subaru's servers
 WAKE_TIMEOUT = 300  # seconds, subarulink polls the car for up to a few minutes
 CONNECT_RETRY_DELAY = 60  # seconds between login attempts after a failure
+# Seconds a MySubaru session is trusted for. Measured on 2026-12-08: a session left
+# unused still answered after 20 minutes and was dead (HTTP 401) after 35.
+SESSION_MAX_AGE = 5 * 60
 _NEVER = datetime(1990, 1, 1, tzinfo=UTC)  # subarulink's "never fetched" is 1980
 
 _UNKNOWN = "UNKNOWN"
@@ -228,14 +237,15 @@ class Car:
         self._has_pin = False
         self._latched: CarError | None = None  # a login failure that must not be retried
         self._retry_after = 0.0
+        self._session_at = 0.0  # when the current MySubaru session was logged in
 
     # --- connection ----------------------------------------------------------
 
     async def _connect(self) -> None:
-        if self._ctrl is not None:
-            return
         if self._latched is not None:
             raise self._latched
+        if self._ctrl is not None:
+            return
         if self._clock() < self._retry_after:
             raise CarError(
                 errors.SERVICE_UNAVAILABLE,
@@ -287,7 +297,36 @@ class Car:
         self._session, self._ctrl, self._vin = session, ctrl, vins[0]
         register_secret(vins[0])  # belt and braces on top of the VIN pattern
         self._has_pin = credentials.pin is not None
+        self._session_at = self._clock()
         _LOGGER.info("Connected to MySubaru")
+
+    async def _ensure_session(self) -> None:
+        """Log in again unless the session is recent. Sends nothing to the car.
+
+        subarulink keeps a session for four hours and, before most requests, asks
+        Subaru whether it is still valid. Subaru answers that question for an
+        expired session with HTTP 401, which subarulink raises instead of logging
+        in again. And ``remote_start`` sends its first request with no check at
+        all. Dropping the cookie first makes the check log in afresh.
+        """
+        age = self._clock() - self._session_at
+        if age < SESSION_MAX_AGE:
+            return
+        connection = self._ctrl._connection
+        connection.reset_session()
+        async with asyncio.timeout(FETCH_TIMEOUT):
+            renewed = await connection.validate_session(self._vin)
+        if not renewed:
+            raise CarError(
+                errors.SERVICE_UNAVAILABLE,
+                "MySubaru did not accept a new login. Nothing was sent to the car.",
+            )
+        self._session_at = self._clock()
+        _LOGGER.info("MySubaru session renewed")
+
+    def distrust_session(self) -> None:
+        """Make the next operation log in again, whatever the session's age."""
+        self._session_at = 0.0
 
     async def close(self) -> None:
         session, self._session, self._ctrl, self._vin = self._session, None, None, None
@@ -330,11 +369,18 @@ class Car:
         async with self._lock:
             try:
                 await self._connect()
+                await self._ensure_session()
                 return await operation()
             except Exception as exc:
                 error = translate(exc)
+                if error.code == errors.AUTH_FAILURE:
+                    # Renewing the session logs in again. A rejected password must
+                    # stop that for good, or repeated tries could lock the account.
+                    self._latched = error
                 if error is not exc:
-                    _LOGGER.warning("MySubaru call failed: %s (%s)", error.code, type(exc).__name__)
+                    # An unexplained failure may be a dead session: do not reuse it.
+                    self.distrust_session()
+                    _LOGGER.warning("MySubaru call failed: %s (%s)", error.code, log_detail(exc))
                 raise error from None
 
     async def _read(self, *paths: str, optional: bool = False) -> dict[str, Any]:

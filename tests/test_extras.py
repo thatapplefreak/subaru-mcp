@@ -72,6 +72,42 @@ def test_remote_activity_counts_events_and_scrubs_them():
     assert shaped["period"]["from"] and shaped["period"]["to"]
 
 
+def test_a_populated_activity_entry_loses_every_identifier():
+    """Shape seen on 2026-12-08, with made-up values. It carries account IDs, the
+    car's SIM and phone number, and event IDs built from the VIN."""
+    event_id = f"{FAKE_VIN}_1796731130142_22_@NGTP"
+    entry = {
+        "userId": 1234567890,
+        "userIdAlt": "CRM-AAAAA-BBBB",
+        "msisdn": "15555550100",
+        "iccId": "89010000000000000000",
+        "eventId": event_id,
+        "serviceEventId": event_id,
+        "serviceVin": FAKE_VIN,
+        "eventCreatedTime": 1796731130142,
+        "serviceType": "REON",
+        "status": "Failed",
+        "initiator": "USER",
+        "failureReason": "NegativeAcknowledge",
+        "failureDescription": None,
+        "serviceMessageName": "reonStartResponse",
+        "latitude": None,
+        "longitude": None,
+        "startTime": 1796731130142,
+        "endTime": 1796731132000,
+    }
+    data = json.loads(json.dumps(EXTRA_REPLIES[extras.USAGE_REPORT]))
+    data["usageReport"]["Remote Engine Start"] = [entry]
+    shaped = extras.shape_remote_activity(data)
+
+    (kept,) = shaped["by_service"]["Remote Engine Start"]
+    assert kept["status"] == "Failed" and kept["failureReason"] == "NegativeAcknowledge"
+    assert kept["eventCreatedTime"] == 1796731130142
+    text = json.dumps(shaped)
+    for secret in ("1234567890", "CRM-AAAAA", "15555550100", "8901000000", FAKE_VIN, "[VIN]"):
+        assert secret not in text, secret
+
+
 def test_valet_and_alerts_reads_unconfigured_as_none():
     shaped = extras.shape_valet_and_alerts(EXTRA_REPLIES)
     assert shaped["valet_mode"]["status"] == "no valet session on record"

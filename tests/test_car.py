@@ -147,6 +147,74 @@ async def test_bad_password_is_latched_to_protect_the_account(car, controller):
     assert controller.calls.count("connect") == 1
 
 
+# --- session renewal -------------------------------------------------------------
+# MySubaru drops an unused session well before subarulink's four-hour re-login, and
+# subarulink's own session check cannot recover an expired one. On 2026-12-08 that
+# failed a scheduled remote start. So every operation starts on a recent login.
+
+
+async def test_a_recent_session_is_reused(car, controller, clock):
+    await car.status()
+    clock.advance(minutes=4)
+    await car.status()
+    assert controller._connection.resets == 0
+
+
+async def test_an_old_session_is_dropped_and_logged_in_again_before_a_read(car, controller, clock):
+    await car.status()
+    clock.advance(minutes=6)
+    await car.status()
+    connection = controller._connection
+    assert connection.resets == 1
+    assert connection.validated == [FAKE_VIN]
+    assert controller.calls.count("connect") == 1  # renewed, not reconnected from scratch
+
+
+async def test_each_renewal_is_good_for_a_few_minutes_only(car, controller, clock):
+    await car.status()
+    for _ in range(3):
+        clock.advance(minutes=6)
+        await car.status()
+    assert controller._connection.resets == 3
+
+
+async def test_a_failed_call_makes_the_next_one_log_in_again(car, controller, clock):
+    await car.status()
+    controller.fetch_error = subarulink.SubaruException("HTTP 500: <html>error</html>")
+    with pytest.raises(CarError) as raised:
+        await car.status()
+    assert raised.value.code == errors.SERVICE_UNAVAILABLE
+    assert controller._connection.resets == 0
+
+    controller.fetch_error = None
+    clock.advance(seconds=5)  # far too soon for the age rule alone
+    await car.status()
+    assert controller._connection.resets == 1
+
+
+async def test_a_refused_renewal_stops_before_any_request(car, controller, clock):
+    await car.status()
+    fetches = controller.calls.count("fetch:force=False")
+    controller._connection.valid = False
+    clock.advance(minutes=6)
+    with pytest.raises(CarError) as raised:
+        await car.status()
+    assert raised.value.code == errors.SERVICE_UNAVAILABLE
+    assert "Nothing was sent" in raised.value.message
+    assert controller.calls.count("fetch:force=False") == fetches
+
+
+async def test_a_password_rejected_during_renewal_is_never_tried_again(car, controller, clock):
+    await car.status()
+    controller._connection.validate_error = subarulink.InvalidCredentials("InvalidCredentials")
+    for _ in range(3):
+        clock.advance(minutes=6)
+        with pytest.raises(CarError) as raised:
+            await car.status()
+        assert raised.value.code == errors.AUTH_FAILURE
+    assert len(controller._connection.validated) == 1  # one login attempt, then latched
+
+
 async def test_transient_login_failure_backs_off_then_retries(car, controller, clock):
     controller.connect_error = subarulink.SubaruException("HTTP 503: " + FAKE_VIN)
     with pytest.raises(CarError) as raised:

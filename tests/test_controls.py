@@ -284,6 +284,57 @@ async def test_remote_start_failure_says_it_may_have_started(controls, controlle
     assert sent(controller) == ["remote_start:Full Heat"]
 
 
+async def test_remote_start_after_hours_idle_logs_in_again_first(controls, controller, clock):
+    """The 2026-12-08 failure: the session was 289 minutes old and remote start's
+    first request went out on it unchecked."""
+    await controls.remote_start("Full Heat")
+    clock.advance(minutes=289)
+    result = await controls.remote_start("Full Heat")
+    assert result["confirmed"] is True
+    assert controller._connection.resets == 1
+    assert sent(controller) == ["remote_start:Full Heat", "remote_start:Full Heat"]
+
+
+async def test_a_refused_login_sends_no_command_and_spends_no_budget(controls, controller, clock):
+    await controls.lock()
+    controller._connection.valid = False
+    clock.advance(minutes=289)
+    with pytest.raises(CarError) as raised:
+        await controls.remote_start("Full Heat")
+    assert raised.value.code == errors.SERVICE_UNAVAILABLE
+    assert sent(controller) == ["lock"]
+    assert controls.budget()["commands_in_last_24h"] == 1
+
+
+@pytest.mark.parametrize("command", ["lock", "remote_start", "remote_stop"])
+async def test_a_mysubaru_error_part_way_through_a_command_is_unconfirmed(
+    controls, controller, command
+):
+    """Whether the car acted is unknown, so it must not look like a failure to retry."""
+    controller.command_error = subarulink.SubaruException(
+        f"HTTP 500: {{'vin': '{FAKE_VIN}', 'pin': '{FAKE_PIN}'}}"
+    )
+    with pytest.raises(CarError) as raised:
+        if command == "remote_start":
+            await controls.remote_start("Full Heat")
+        else:
+            await getattr(controls, command)()
+    assert raised.value.code == errors.UNCONFIRMED
+    assert "MySubaru returned an error" in raised.value.message
+    assert FAKE_VIN not in raised.value.message and FAKE_PIN not in raised.value.message
+    assert controls.budget()["commands_in_last_24h"] == 1  # charged: it may have gone out
+
+
+async def test_a_command_after_a_mysubaru_error_starts_on_a_new_login(controls, controller, clock):
+    controller.command_error = subarulink.SubaruException("HTTP 500: error")
+    with pytest.raises(CarError):
+        await controls.lock()
+    controller.command_error = None
+    clock.advance(seconds=31)  # past the command cooldown, well inside the session age
+    await controls.lock()
+    assert controller._connection.resets == 1
+
+
 async def test_remote_start_unsupported_without_the_feature(controls, controller):
     controller.res = False
     with pytest.raises(CarError) as raised:

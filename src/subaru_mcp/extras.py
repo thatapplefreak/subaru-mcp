@@ -46,9 +46,13 @@ NEEDS_VIN = frozenset(
 )
 UNAVAILABLE = "UNAVAILABLE"
 
+# Dropped from anything passed through to a client. The second line is what a
+# populated activity entry carries: account IDs, the car's SIM and phone number,
+# and event IDs built from the VIN.
 _IDENTIFIER_KEYS = re.compile(
     r"(?i)^(vin|vehicleKey|vehicleId|vhsId|.*custId|.*OwnerServiceId|ownerRepairServiceId|"
-    r"serviceHeaderKey|email|phone|firstName|lastName|userName|loginUsername|deviceId)$"
+    r"serviceHeaderKey|email|phone|firstName|lastName|userName|loginUsername|deviceId|"
+    r"userId|userIdAlt|msisdn|iccId|imsi|imei|eventId|serviceEventId|serviceVin)$"
 )
 
 # Dashboard warning systems the car reports on, by MySubaru feature code.

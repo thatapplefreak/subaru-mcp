@@ -7,7 +7,11 @@ never forwarded: those messages can embed raw API responses, request URLs
 
 from __future__ import annotations
 
+import re
+
 import subarulink
+
+from subaru_mcp.redact import VIN_RE
 
 UNSUPPORTED = "UNSUPPORTED"
 AUTH_NOT_CONFIGURED = "AUTH_NOT_CONFIGURED"
@@ -33,6 +37,25 @@ class CarError(Exception):
         self.code = code
         self.message = message
         super().__init__(f"[{code}] {message}")
+
+
+_HTTP_STATUS_RE = re.compile(r"^HTTP (\d{3})\b")
+_API_ERROR_RE = re.compile(r"^Unhandled API error: ([A-Za-z0-9_.-]{1,60})(?= - |$)")
+
+
+def log_detail(exc: BaseException) -> str:
+    """What kind of failure this was, for the local log only.
+
+    Only an HTTP status number or an API error code of a known shape is taken
+    from the exception. The rest of its text is never used: it can hold raw
+    responses, the VIN and the PIN.
+    """
+    text = str(exc)
+    if match := _HTTP_STATUS_RE.match(text):
+        return f"{type(exc).__name__}, HTTP {match.group(1)}"
+    if (match := _API_ERROR_RE.match(text)) and not VIN_RE.search(match.group(1)):
+        return f"{type(exc).__name__}, API error {match.group(1)}"
+    return type(exc).__name__
 
 
 def translate(exc: BaseException) -> CarError:

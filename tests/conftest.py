@@ -124,10 +124,22 @@ class FakeConnection:
         self.requests: list[tuple[str, dict | None]] = []
         self.validated: list[str] = []
         self.failing: set[str] = set()
+        self.resets = 0
+        self.valid = True
+        self.validate_error: Exception | None = None
+        self.cookie = True  # False once reset_session() has dropped it
+
+    def reset_session(self) -> None:
+        self.resets += 1
+        self.cookie = False
 
     async def validate_session(self, vin: str) -> bool:
         self.validated.append(vin)
-        return True
+        if self.validate_error:
+            raise self.validate_error
+        if self.valid:
+            self.cookie = True
+        return self.valid
 
     async def get(self, url: str, params: dict | None = None) -> dict:
         self.requests.append((url, params))

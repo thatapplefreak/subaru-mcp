@@ -26,6 +26,29 @@ Sources:
 - Two "execute" paths are reads despite the name: `condition/execute.json` and
   `locate/execute.json` return the last values Subaru has stored.
 
+## Sessions expire sooner than subarulink assumes
+
+Measured on 2026-12-08 with sessions that were logged in and then left unused:
+
+| Left unused for | A request on that session |
+|---|---|
+| 10 and 20 minutes | Answered |
+| 35 minutes | `HTTP 401` |
+| No cookie at all | `HTTP 500` |
+
+`subarulink` 0.7.21 logs in again only after four hours. In between it relies on
+`validate_session`, but `validateSession.json` also answers an expired cookie
+with `HTTP 401`, which `subarulink` raises as an error instead of logging in.
+So from about half an hour to four hours after the last login, every call
+failed. `Controller.remote_start` is worse off: its first request (saving the
+quick-start preset) is sent with no session check at all, so it failed even
+after four hours.
+
+Dropping the cookie first (`reset_session`) and then calling `validate_session`
+logs in cleanly. `Car._ensure_session` does that before any operation whose
+session is more than five minutes old. A client that polls every few minutes
+never lets a session go unused, which may be why this is not widely reported.
+
 ## What the car advertises
 
 `selectVehicle.json` returns 48 feature codes. Those with an established meaning:
@@ -93,8 +116,12 @@ pressure, vehicle dynamics control, washer fluid.
 | `/service/g2/speedFence/fetch.json` | `valet_and_alerts` | Speed alert (none set) |
 | `/service/g2/curfew/fetch.json` | `valet_and_alerts` | Curfew alert (none set) |
 
-The populated shapes of alerts, valet status and activity entries have not been
-seen, so those are passed through with identifiers removed.
+The populated shapes of alerts and valet status have not been seen, so those are
+passed through with identifiers removed. A populated activity entry has: event,
+start and end times, `status` (`Successful` or `Failed`), `initiator`,
+`failureReason` (for example `NegativeAcknowledge`) and `serviceMessageName`. It
+also carries account IDs, the car's SIM and phone number (`iccId`, `msisdn`) and
+event IDs built from the VIN, all of which are removed.
 
 ### Answered, not used yet
 

@@ -237,6 +237,9 @@ def test_private_connection_this_project_relies_on_still_exists():
         real = list(inspect.signature(getattr(Connection, name)).parameters)
         assert fake == real[: len(fake)], name
         assert inspect.iscoroutinefunction(getattr(Connection, name)), name
+    # Car._ensure_session() drops the cookie so that the session check logs in again.
+    assert list(inspect.signature(Connection.reset_session).parameters) == ["self"]
+    assert not inspect.iscoroutinefunction(Connection.reset_session)
 
 
 def test_fake_controller_matches_the_real_one():
