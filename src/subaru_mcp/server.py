@@ -3,6 +3,9 @@
 Read tools are always present. Control tools are registered only when
 ``SUBARU_ENABLE_CONTROLS=true``, and ``unlock`` only when ``SUBARU_ENABLE_UNLOCK=true``
 as well, so a client of a default install cannot even see them.
+
+The garage door tools exist only when ``MEROSS_ENABLE=true``, and its open and close
+only when ``MEROSS_ENABLE_CONTROLS=true`` as well.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import os
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -27,6 +30,9 @@ from subaru_mcp.config import Settings
 from subaru_mcp.controls import Controls
 from subaru_mcp.errors import CarError, translate
 from subaru_mcp.redact import install_log_scrubbing
+
+if TYPE_CHECKING:  # the garage package imports meross-iot, which is only loaded when enabled
+    from subaru_mcp.garage.door import Garage
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,6 +76,26 @@ Controls are enabled on this server. They act on the real car.
 - Each command wakes the car and counts against a command budget.
 """
 
+GARAGE_INSTRUCTIONS = """
+The owner's garage door (one Meross opener) is also available.
+
+- `garage_status` reads the opener live. `open` means "not closed": the opener
+  has one sensor, so a partly open door reads as open.
+- `garage_activity` lists door commands and the movements seen while the server
+  was monitoring. Movements during a gap in monitoring are not listed: say so
+  rather than claiming the door did not move.
+"""
+
+GARAGE_CONTROL_INSTRUCTIONS = """
+Garage controls are enabled. They move the real door.
+
+- Only open or close the door when the user asked for it in this conversation, once.
+- `[UNCONFIRMED]` means the sensor did not confirm. Never resend on your own: tell
+  the user and suggest checking `garage_status`.
+- Closing moves a heavy door where people, pets or cars may be. Mention that when
+  the user may not be able to see the door.
+"""
+
 
 def _guarded[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """Convert every failure into ``[CODE] message`` with no exception text."""
@@ -99,8 +125,14 @@ def _slice(snapshot: dict, *keys: str) -> dict:
     return {key: snapshot[key] for key in (*keys, "data_freshness")}
 
 
-def build_server(car: Car, controls: Controls | None = None, auth: Any = None) -> FastMCP:
-    """Build the server. Control tools exist only when *controls* is given.
+def build_server(
+    car: Car,
+    controls: Controls | None = None,
+    auth: Any = None,
+    garage: Garage | None = None,
+) -> FastMCP:
+    """Build the server. Control tools exist only when *controls* is given, and
+    garage tools only when *garage* is.
 
     *auth* is the OAuth provider for HTTP mode. stdio has no use for one: its
     security boundary is the process that launched it.
@@ -108,14 +140,25 @@ def build_server(car: Car, controls: Controls | None = None, auth: Any = None) -
 
     @asynccontextmanager
     async def lifespan(_: FastMCP) -> AsyncIterator[dict[str, Any]]:
+        if garage is not None:
+            await garage.start()
         try:
             yield {}
         finally:
-            await car.close()
+            try:
+                if garage is not None:
+                    await garage.shutdown()
+            finally:
+                await car.close()
 
+    instructions = INSTRUCTIONS + (CONTROL_INSTRUCTIONS if controls else "")
+    if garage is not None:
+        instructions += GARAGE_INSTRUCTIONS
+        if garage.controls_enabled:
+            instructions += GARAGE_CONTROL_INSTRUCTIONS
     mcp = FastMCP(
         "subaru",
-        instructions=INSTRUCTIONS + (CONTROL_INSTRUCTIONS if controls else ""),
+        instructions=instructions,
         lifespan=lifespan,
         mask_error_details=True,
         auth=auth,
@@ -223,7 +266,53 @@ def build_server(car: Car, controls: Controls | None = None, auth: Any = None) -
 
     if controls is not None:
         _register_controls(mcp, controls)
+    if garage is not None:
+        _register_garage(mcp, garage)
     return mcp
+
+
+# Live reads of the opener: no side effects.
+_GARAGE_READ = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True)
+# The activity log is local to this machine.
+_GARAGE_LOG = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
+
+
+def _register_garage(mcp: FastMCP, garage: Garage) -> None:
+    @mcp.tool(annotations=_GARAGE_READ)
+    @_guarded
+    async def garage_status() -> dict:
+        """Live state of the garage door: `door` is closed, open or unknown, where
+        open means "not closed" (one sensor). Also whether the opener is online,
+        when this was read, and whether it answered over the LAN or the cloud."""
+        return await garage.status()
+
+    @mcp.tool(annotations=_GARAGE_LOG)
+    @_guarded
+    async def garage_activity(limit: Annotated[int, Field(ge=1, le=200)] = 20) -> dict:
+        """Recent garage door activity, newest first: open and close commands sent
+        through this server, door movements seen from any source (wall button,
+        remote, Meross app), and when monitoring started and stopped. Movements
+        during a monitoring gap are not recorded."""
+        return garage.activity(limit)
+
+    if not garage.controls_enabled:
+        return
+
+    @mcp.tool(annotations=_CONTROL)
+    @_guarded
+    async def garage_open() -> dict:
+        """MOVES THE GARAGE DOOR: opens it, giving access to the garage. Only when
+        the user explicitly asks. Checks the door first and sends nothing if it is
+        already open. Waits up to a minute for the sensor to confirm."""
+        return await garage.open()
+
+    @mcp.tool(annotations=_CONTROL)
+    @_guarded
+    async def garage_close() -> dict:
+        """MOVES THE GARAGE DOOR: closes it. Only when the user explicitly asks.
+        Checks the door first and sends nothing if it is already closed. Waits up
+        to a minute for the sensor to confirm the door is down."""
+        return await garage.close()
 
 
 def _register_controls(mcp: FastMCP, controls: Controls) -> None:
@@ -332,18 +421,27 @@ def main(argv: list[str] | None = None) -> None:
     # subarulink's DEBUG output includes the PIN and raw API responses.
     logging.getLogger("subarulink").setLevel(logging.WARNING)
     logging.getLogger("aiohttp").setLevel(logging.WARNING)
+    # meross-iot logs its auth token, login parameters and raw device messages,
+    # some of them at ERROR. The garage package logs its own failures instead.
+    logging.getLogger("meross_iot").setLevel(logging.CRITICAL)
 
     settings = Settings.from_env()
     car = Car(settings)
     controls = Controls(car, settings) if settings.enable_controls else None
+    try:
+        garage = _build_garage(settings)
+    except CarError as exc:
+        _LOGGER.error("%s", exc)
+        raise SystemExit(2) from None
     _LOGGER.info(
-        "Transport %s. Controls %s, unlock %s",
+        "Transport %s. Controls %s, unlock %s. Garage %s",
         args.transport,
         "ENABLED" if settings.enable_controls else "disabled",
         "ENABLED" if settings.enable_unlock else "disabled",
+        "off" if garage is None else "controls ENABLED" if garage.controls_enabled else "read-only",
     )
     if args.transport == "stdio":
-        build_server(car, controls).run(transport="stdio", show_banner=False)
+        build_server(car, controls, garage=garage).run(transport="stdio", show_banner=False)
         return
 
     from subaru_mcp import http  # imported late: stdio never needs the OAuth stack
@@ -353,7 +451,20 @@ def main(argv: list[str] | None = None) -> None:
     except CarError as exc:
         _LOGGER.error("%s", exc)
         raise SystemExit(2) from None
-    http.run_http(build_server(car, controls, auth), settings)
+    http.run_http(build_server(car, controls, auth, garage), settings)
+
+
+def _build_garage(settings: Settings) -> Garage | None:
+    """The garage, or None when ``MEROSS_ENABLE`` is off. Imported only when on."""
+    from subaru_mcp.garage.settings import GarageSettings
+
+    garage_settings = GarageSettings.from_env(settings)
+    if garage_settings is None:
+        return None
+    from subaru_mcp.garage.door import Garage
+    from subaru_mcp.garage.settings import load_meross_credentials
+
+    return Garage(garage_settings, lambda: load_meross_credentials(settings))
 
 
 if __name__ == "__main__":

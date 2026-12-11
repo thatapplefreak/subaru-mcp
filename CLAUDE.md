@@ -48,6 +48,14 @@ Controls (disabled unless `SUBARU_ENABLE_CONTROLS=true`; unlock behind its own f
 - No generic "execute" or raw API tool.
 - Do not add a command whose request format has not been verified. Sending a guessed body to a real car is not acceptable.
 
+## Garage door (optional module)
+
+- `subaru_mcp.garage`: one Meross MSG100 opener, one door. Loaded only when `MEROSS_ENABLE=true`; `garage_open` and `garage_close` need `MEROSS_ENABLE_CONTROLS=true` too. Spec: `docs/meross-garage.md`.
+- LAN first, Meross cloud second. A command may fall back to the cloud only when the LAN request provably never reached the opener. Never use `meross-iot`'s `LAN_HTTP_FIRST`: it resends over MQTT after any error.
+- Check the door state first and send nothing if it is already there. Success only when the door sensor confirms. Never resend.
+- The LAN message format is copied from `meross-iot` and pinned by `tests/test_garage_contract.py`. Do not add another request namespace without verifying it the same way.
+- Never open or close the real door from automation or tests. Live checks: read-only `garage_status`, only when the owner asks.
+
 ## Testing
 
 - Unit tests use mocks only. No live network in CI.

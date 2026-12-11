@@ -14,6 +14,8 @@ built on [`subarulink`](https://github.com/G-Two/subarulink) and
   until you turn them on, and unlock needs a second flag.
 - **Never open to the internet without sign-in.** Over HTTP, one GitHub account
   is allowed and nothing else.
+- **Optional garage door.** One Meross MSG100 opener can be added behind its own
+  flags. See [Garage door](#garage-door-optional).
 
 > **Unofficial, and it acts on a real car.** This project is not affiliated
 > with or endorsed by Subaru. Subaru publishes no API, so it can break without
@@ -247,6 +249,36 @@ client connected to the server.
   trip logging. `subarulink` has no code for them and their request formats are
   unverified. See [`docs/mysubaru-api.md`](docs/mysubaru-api.md).
 
+## Garage door (optional)
+
+One Meross MSG100 garage door opener, controlled over the LAN first and Meross's
+cloud second. The full requirements are in
+[`docs/meross-garage.md`](docs/meross-garage.md).
+
+| Flag | Effect |
+|---|---|
+| `MEROSS_ENABLE=true` | Adds `garage_status` and `garage_activity`. |
+| `MEROSS_ENABLE_CONTROLS=true` | With the flag above, also adds `garage_open` and `garage_close`. Independent of the Subaru flags. |
+
+| Tool | Notes |
+|---|---|
+| `garage_status` | Live: `door` (`closed`, `open` meaning "not closed", or `unknown`), `online`, `checked_at`, `last_changed` when reported, and `source` (`local` or `cloud`). |
+| `garage_activity` | Commands sent through this server, door movements seen from any source, and when monitoring started and stopped. Says whether the opener has been seen pushing door events. Kept 90 days. |
+| `garage_open`, `garage_close` | Check the door first and send nothing if it is already there. Send once, then wait up to a minute for the sensor. `[UNCONFIRMED]` otherwise, never resent. |
+
+- A command falls back from the LAN to the cloud only when the LAN request
+  provably never reached the opener. `meross-iot`'s own LAN mode is not used,
+  because it resends over MQTT after any error.
+- Budget: `MEROSS_COMMAND_COOLDOWN_SECONDS` (default 20, minimum 10) and
+  `MEROSS_COMMAND_DAILY_CAP` (default 30).
+- Secrets: `MEROSS_EMAIL` and `MEROSS_PASSWORD`, like the MySubaru ones. Accounts
+  with two-factor authentication are not supported.
+- Once, after adding the secrets: `uv run subaru-mcp-garage-setup`. It logs in,
+  finds the opener, caches what the LAN path needs in
+  `~/.local/state/subaru-mcp/meross_device.json` (mode 0600) and reads the door.
+  It never moves the door. The server also does this by itself when it can reach
+  Meross.
+
 ### Wake budget
 
 Defaults: at most one wake every 2 hours and 3 per rolling 24 hours, stored in
@@ -269,6 +301,8 @@ is charged when it is sent, even if the car never answers.
 - 2FA only happens in `subaru-mcp-login`, never inside a tool call.
 - There is no generic "send this request" tool, and extra reads go through a
   fixed allowlist of GET paths.
+- `meross-iot` logging is held at CRITICAL: its DEBUG output prints the Meross
+  token and login parameters, and its errors print raw device messages.
 
 To report a security problem, see [`SECURITY.md`](SECURITY.md).
 
@@ -316,6 +350,8 @@ g4 behaviour is still being characterized. If Subaru's reply is missing a field
   endpoint paths.
 - [`elderibeiro/subaru-starlink-mcp-grokbot`](https://github.com/elderibeiro/subaru-starlink-mcp-grokbot)
   for safety patterns.
+- [`albertogeniola/MerossIot`](https://github.com/albertogeniola/MerossIot) for
+  the Meross cloud and message format.
 
 Subaru, MySubaru and STARLINK are trademarks of Subaru Corporation.
 
