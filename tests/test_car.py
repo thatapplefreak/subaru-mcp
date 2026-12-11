@@ -301,7 +301,7 @@ async def test_refresh_unsupported_without_remote_services(car, controller):
 
 
 async def test_refresh_without_a_pin_never_contacts_the_car(registered, controller, session, clock):
-    from subaru_mcp.config import Credentials
+    from subaru_mcp.credentials import Credentials
 
     car = Car(
         registered,

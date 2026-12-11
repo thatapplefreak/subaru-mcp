@@ -33,7 +33,8 @@ import aiohttp
 import subarulink
 
 from subaru_mcp import errors, extras
-from subaru_mcp.config import Credentials, Settings, load_credentials, load_device_id
+from subaru_mcp.config import Settings
+from subaru_mcp.credentials import Credentials, load_credentials, load_device_id
 from subaru_mcp.errors import CarError, log_detail, translate
 from subaru_mcp.redact import register_secret
 

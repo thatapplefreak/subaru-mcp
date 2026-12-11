@@ -9,8 +9,9 @@ from fastmcp import Client
 
 from subaru_mcp import errors
 from subaru_mcp.budget import Budget
-from subaru_mcp.config import Credentials, Settings
+from subaru_mcp.config import Settings
 from subaru_mcp.controls import Controls
+from subaru_mcp.credentials import Credentials
 from subaru_mcp.errors import CarError
 from subaru_mcp.redact import redact
 from subaru_mcp.server import build_server

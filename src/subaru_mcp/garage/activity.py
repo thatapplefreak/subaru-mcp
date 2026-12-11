@@ -22,7 +22,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
-from subaru_mcp.config import ensure_private_dir, write_private_file
+from subaru_mcp.private_files import ensure_private_dir, write_private_file
 from subaru_mcp.times import local_iso
 
 _LOGGER = logging.getLogger(__name__)

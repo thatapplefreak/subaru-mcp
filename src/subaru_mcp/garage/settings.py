@@ -10,15 +10,10 @@ from datetime import timedelta
 from pathlib import Path
 
 from subaru_mcp import errors
-from subaru_mcp.config import (
-    Settings,
-    flag,
-    int_setting,
-    op_read,
-    resolve_secrets,
-    write_private_file,
-)
+from subaru_mcp.config import Settings, flag, int_setting
+from subaru_mcp.credentials import op_read, resolve_secrets
 from subaru_mcp.errors import CarError
+from subaru_mcp.private_files import read_private_file, write_private_file
 from subaru_mcp.redact import register_secret
 
 ENV_EMAIL = "MEROSS_EMAIL"
@@ -137,15 +132,11 @@ class DeviceRecord:
 
 def load_device_record(path: Path) -> DeviceRecord | None:
     """The cached record, or None if setup has not run."""
-    if not path.exists():
+    text = read_private_file(path, "Garage device file")
+    if text is None:
         return None
-    if path.stat().st_mode & 0o077:
-        raise CarError(
-            errors.AUTH_NOT_CONFIGURED,
-            f"Garage device file {path} is readable by others. Run: chmod 600 {path}",
-        )
     try:
-        record = DeviceRecord(**json.loads(path.read_text(encoding="utf-8")))
+        record = DeviceRecord(**json.loads(text))
     except OSError, ValueError, TypeError:
         raise CarError(
             errors.AUTH_NOT_CONFIGURED,

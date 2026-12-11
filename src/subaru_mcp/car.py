@@ -27,7 +27,8 @@ import subarulink.const as sc
 
 from subaru_mcp import errors, extras, snapshot
 from subaru_mcp.budget import Budget
-from subaru_mcp.config import Credentials, Settings, load_credentials
+from subaru_mcp.config import Settings
+from subaru_mcp.credentials import Credentials, load_credentials
 from subaru_mcp.errors import CarError
 from subaru_mcp.session import FETCH_TIMEOUT, NOT_SENT_TO_CAR, Link, MySubaruSession
 

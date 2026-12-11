@@ -18,9 +18,9 @@ from typing import Any
 import aiohttp
 import subarulink
 
-from subaru_mcp.config import (
+from subaru_mcp.config import Settings
+from subaru_mcp.credentials import (
     Credentials,
-    Settings,
     create_device_id,
     load_credentials,
     load_device_id,

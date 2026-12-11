@@ -20,8 +20,8 @@ from datetime import timedelta
 from pathlib import Path
 
 from subaru_mcp import errors
-from subaru_mcp.config import write_private_file
 from subaru_mcp.errors import CarError
+from subaru_mcp.private_files import write_private_file
 from subaru_mcp.times import local_iso
 
 _DAY = 24 * 60 * 60

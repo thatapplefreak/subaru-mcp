@@ -12,6 +12,9 @@ every request, so removing the account from the allowlist cuts access at once.
 from __future__ import annotations
 
 import logging
+import secrets
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -22,21 +25,20 @@ from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.providers.github import GitHubTokenVerifier
 
 from subaru_mcp import errors
-from subaru_mcp.config import (
-    HTTP_HOST,
-    OAuthSecrets,
-    Settings,
-    ensure_private_dir,
-    load_oauth_secrets,
-    load_or_create_signing_key,
-)
+from subaru_mcp.config import HTTP_HOST, Settings
+from subaru_mcp.credentials import op_read, resolve_secrets
 from subaru_mcp.errors import CarError
+from subaru_mcp.private_files import ensure_private_dir, read_private_file, write_private_file
+from subaru_mcp.redact import register_secret
 
 _LOGGER = logging.getLogger(__name__)
 
 MCP_PATH = "/mcp"
 GITHUB_AUTHORIZE = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN = "https://github.com/login/oauth/access_token"  # noqa: S105 (a URL)
+ENV_GITHUB_CLIENT_ID = "SUBARU_MCP_GITHUB_CLIENT_ID"
+ENV_GITHUB_CLIENT_SECRET = "SUBARU_MCP_GITHUB_CLIENT_SECRET"  # noqa: S105 (variable name)
+OAUTH_KEYS = (ENV_GITHUB_CLIENT_ID, ENV_GITHUB_CLIENT_SECRET)
 # Sign-in only needs to learn who the user is.
 GITHUB_SCOPES = ["read:user"]
 
@@ -56,6 +58,46 @@ GROKBOT_REDIRECT_URIS = [
     "https://www.cursor.com/agents/mcp/oauth/callback",
     "cursor://anysphere.cursor-mcp/oauth/callback",
 ]
+
+
+@dataclass(frozen=True)
+class OAuthSecrets:
+    """The GitHub OAuth app this server signs users in with."""
+
+    client_id: str = field(repr=False)
+    client_secret: str = field(repr=False)
+
+    def __repr__(self) -> str:
+        return "OAuthSecrets(***)"
+
+
+def load_oauth_secrets(
+    settings: Settings,
+    env: Mapping[str, str] | None = None,
+    op_reader: Callable[[str, str | None], str] = op_read,
+) -> OAuthSecrets:
+    resolved = resolve_secrets(settings, OAUTH_KEYS, OAUTH_KEYS, env, op_reader)
+    register_secret(resolved[ENV_GITHUB_CLIENT_SECRET])
+    return OAuthSecrets(resolved[ENV_GITHUB_CLIENT_ID], resolved[ENV_GITHUB_CLIENT_SECRET])
+
+
+def load_or_create_signing_key(settings: Settings) -> str:
+    """Key that signs the tokens this server issues and encrypts its OAuth state.
+
+    It only matters on this machine, so it is generated here on first use rather
+    than kept in 1Password. Deleting it signs every client out.
+    """
+    path = settings.signing_key_path
+    text = read_private_file(path, "Signing key file")
+    if text is not None:
+        key = text.strip()
+        if len(key) < 32:
+            raise CarError(errors.AUTH_NOT_CONFIGURED, f"Signing key file {path} is corrupt.")
+    else:
+        key = secrets.token_urlsafe(48)
+        write_private_file(path, key + "\n")
+    register_secret(key)
+    return key
 
 
 def _extra_redirect_problem(uri: str) -> str | None:

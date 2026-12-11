@@ -10,14 +10,9 @@ from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.providers.github import GitHubTokenVerifier
 
 from subaru_mcp import errors, http
-from subaru_mcp.config import (
-    HTTP_HOST,
-    OAuthSecrets,
-    Settings,
-    load_oauth_secrets,
-    load_or_create_signing_key,
-)
+from subaru_mcp.config import HTTP_HOST, Settings
 from subaru_mcp.errors import CarError
+from subaru_mcp.http import OAuthSecrets, load_oauth_secrets, load_or_create_signing_key
 from subaru_mcp.redact import redact
 from subaru_mcp.server import build_server, main
 

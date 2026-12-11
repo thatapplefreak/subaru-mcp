@@ -4,7 +4,7 @@ import pytest
 import subarulink
 
 from subaru_mcp import errors
-from subaru_mcp.config import load_device_id
+from subaru_mcp.credentials import load_device_id
 from subaru_mcp.errors import CarError
 from subaru_mcp.login import run_login
 
@@ -127,7 +127,7 @@ async def test_missing_secrets_stops_before_any_network_call(login, settings, co
 
 
 async def test_no_pin_is_called_out(login, controller, settings, session):
-    from subaru_mcp.config import Credentials
+    from subaru_mcp.credentials import Credentials
 
     terminal = Terminal()
     code = await login(terminal, lambda _: Credentials(FAKE_USERNAME, FAKE_PASSWORD, None))
