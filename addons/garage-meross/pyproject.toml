@@ -1,0 +1,22 @@
+[project]
+name = "subaru-mcp-garage-meross"
+version = "0.1.0"
+description = "subaru-mcp add-on: Meross garage door tools and a safe garage-then-start departure"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Byron Zaharako" }]
+requires-python = ">=3.14"
+dependencies = [
+    "subaru-mcp",
+    "meross-iot>=0.4.10,<0.5",  # unofficial Meross cloud client
+]
+
+[project.entry-points."subaru_mcp.addons"]
+garage_meross = "subaru_mcp_garage_meross:register"
+
+[tool.uv.sources]
+subaru-mcp = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"

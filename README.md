@@ -258,6 +258,24 @@ is charged when it is sent, even if the car never answers.
 | `SUBARU_WAKE_COOLDOWN_MINUTES` | `120` | Minimum 5. |
 | `SUBARU_WAKE_DAILY_CAP` | `3` | `0` disables waking. |
 
+## Add-ons (optional)
+
+Extra tools can come from separately installed packages in [`addons/`](addons/).
+The core has no dependency on them and runs unchanged without them.
+
+- `uv sync --all-packages` installs them (plain `uv sync` removes them).
+- Nothing loads unless named in `SUBARU_MCP_ADDONS` (comma-separated). A named
+  add-on that is not installed stops the server from starting.
+- Add-on tools share this server's endpoint, sign-in and `[CODE] message` errors.
+  Their secrets are read like the MySubaru login.
+
+| Add-on | |
+|---|---|
+| [`garage_meross`](addons/garage-meross/README.md) | Meross garage door: `garage_status`, `garage_open`, `garage_close`, and `leave_for_daycare`, which starts the car only after the door reports open. |
+
+An add-on is a package that publishes `register(context)` under the
+`subaru_mcp.addons` entry-point group; see `src/subaru_mcp/addons.py`.
+
 ## Safety properties
 
 - Exception text from `subarulink` is never forwarded: it can contain raw API

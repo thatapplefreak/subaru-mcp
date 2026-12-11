@@ -92,6 +92,7 @@ class Settings:
     github_user_id: int | None = None
     allow_grokbot: bool = False
     extra_redirect_uris: tuple[str, ...] = ()
+    addons: tuple[str, ...] = ()  # optional add-on packages to load, by entry-point name
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -133,6 +134,13 @@ class Settings:
                 item.strip()
                 for item in env.get("SUBARU_MCP_EXTRA_REDIRECT_URIS", "").split(",")
                 if item.strip()
+            ),
+            addons=tuple(
+                dict.fromkeys(
+                    item.strip()
+                    for item in env.get("SUBARU_MCP_ADDONS", "").split(",")
+                    if item.strip()
+                )
             ),
         )
 
@@ -312,6 +320,23 @@ def load_credentials(
     register_secret(resolved[ENV_USERNAME])
     register_secret(resolved[ENV_PASSWORD])
     return Credentials(resolved[ENV_USERNAME], resolved[ENV_PASSWORD], pin)
+
+
+def load_secrets(
+    settings: Settings,
+    keys: tuple[str, ...],
+    required: tuple[str, ...],
+    env: Mapping[str, str] | None = None,
+    op_reader: Callable[[str, str | None], str] = _op_read,
+) -> dict[str, str]:
+    """Secrets for an add-on, from the same places as the MySubaru login.
+
+    Every value is registered for log scrubbing before it is returned.
+    """
+    resolved = _resolve_secrets(settings, keys, required, env, op_reader)
+    for value in resolved.values():
+        register_secret(value)
+    return resolved
 
 
 @dataclass(frozen=True)

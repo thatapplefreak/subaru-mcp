@@ -12,7 +12,7 @@ import functools
 import logging
 import os
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
@@ -22,6 +22,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from subaru_mcp import errors
+from subaru_mcp.addons import AddonContext, Register, load_addons
 from subaru_mcp.car import Car
 from subaru_mcp.config import Settings
 from subaru_mcp.controls import Controls
@@ -99,18 +100,31 @@ def _slice(snapshot: dict, *keys: str) -> dict:
     return {key: snapshot[key] for key in (*keys, "data_freshness")}
 
 
-def build_server(car: Car, controls: Controls | None = None, auth: Any = None) -> FastMCP:
+def build_server(
+    car: Car,
+    controls: Controls | None = None,
+    auth: Any = None,
+    addons: Sequence[tuple[str, Register]] = (),
+    settings: Settings | None = None,
+) -> FastMCP:
     """Build the server. Control tools exist only when *controls* is given.
 
     *auth* is the OAuth provider for HTTP mode. stdio has no use for one: its
-    security boundary is the process that launched it.
+    security boundary is the process that launched it. *addons* are
+    ``(name, register)`` pairs from ``load_addons``; each adds its own tools.
     """
+    closers: list[Callable[[], Awaitable[None]]] = []
 
     @asynccontextmanager
     async def lifespan(_: FastMCP) -> AsyncIterator[dict[str, Any]]:
         try:
             yield {}
         finally:
+            for closer in reversed(closers):
+                try:
+                    await closer()
+                except Exception as exc:
+                    _LOGGER.warning("Add-on shutdown failed (%s)", type(exc).__name__)
             await car.close()
 
     mcp = FastMCP(
@@ -223,6 +237,19 @@ def build_server(car: Car, controls: Controls | None = None, auth: Any = None) -
 
     if controls is not None:
         _register_controls(mcp, controls)
+    for name, register in addons:
+        context = AddonContext(
+            mcp=mcp,
+            settings=settings or car._settings,
+            car=car,
+            controls=controls,
+            guarded=_guarded,
+            read_only=_CACHED,
+            destructive=_CONTROL,
+            _closers=closers,
+        )
+        register(context)
+        _LOGGER.info("Add-on %s: loaded", name)
     return mcp
 
 
@@ -334,6 +361,11 @@ def main(argv: list[str] | None = None) -> None:
     logging.getLogger("aiohttp").setLevel(logging.WARNING)
 
     settings = Settings.from_env()
+    try:
+        addons = load_addons(settings.addons)
+    except CarError as exc:
+        _LOGGER.error("%s", exc)
+        raise SystemExit(2) from None
     car = Car(settings)
     controls = Controls(car, settings) if settings.enable_controls else None
     _LOGGER.info(
@@ -343,7 +375,9 @@ def main(argv: list[str] | None = None) -> None:
         "ENABLED" if settings.enable_unlock else "disabled",
     )
     if args.transport == "stdio":
-        build_server(car, controls).run(transport="stdio", show_banner=False)
+        build_server(car, controls, addons=addons, settings=settings).run(
+            transport="stdio", show_banner=False
+        )
         return
 
     from subaru_mcp import http  # imported late: stdio never needs the OAuth stack
@@ -353,7 +387,7 @@ def main(argv: list[str] | None = None) -> None:
     except CarError as exc:
         _LOGGER.error("%s", exc)
         raise SystemExit(2) from None
-    http.run_http(build_server(car, controls, auth), settings)
+    http.run_http(build_server(car, controls, auth, addons, settings), settings)
 
 
 if __name__ == "__main__":

@@ -33,6 +33,11 @@ subaru-mcp-login = "subaru_mcp.login:main"
 requires = ["uv_build>=0.13.12,<0.14.0"]
 build-backend = "uv_build"
 
+# Optional add-ons live in addons/ as their own packages. `uv sync --all-packages`
+# installs them; the server loads only the ones named in SUBARU_MCP_ADDONS.
+[tool.uv.workspace]
+members = ["addons/*"]
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
@@ -43,7 +48,7 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["tests"]
+testpaths = ["tests", "addons/*/tests"]
 
 [tool.ruff]
 line-length = 100
@@ -55,3 +60,4 @@ ignore = ["S603", "S607"]  # `op read` is run with a fixed argv, no shell
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S106"]
+"addons/*/tests/*" = ["S101", "S105", "S106"]
