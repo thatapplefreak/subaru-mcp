@@ -26,10 +26,10 @@ from fastmcp.server.auth.providers.github import GitHubTokenVerifier
 
 from subaru_mcp import errors
 from subaru_mcp.config import HTTP_HOST, Settings
-from subaru_mcp.credentials import op_read, resolve_secrets
 from subaru_mcp.errors import CarError
 from subaru_mcp.private_files import ensure_private_dir, read_private_file, write_private_file
 from subaru_mcp.redact import register_secret
+from subaru_mcp.secret_sources import op_read, resolve_secrets
 
 _LOGGER = logging.getLogger(__name__)
 

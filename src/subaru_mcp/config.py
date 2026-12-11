@@ -1,6 +1,6 @@
 """Settings from the environment, and where this server keeps its files.
 
-Secrets are not here: see ``credentials.py``.
+Secrets are not here: see ``secret_sources.py`` and ``credentials.py``.
 """
 
 from __future__ import annotations

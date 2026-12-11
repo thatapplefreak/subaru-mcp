@@ -11,10 +11,10 @@ from pathlib import Path
 
 from subaru_mcp import errors
 from subaru_mcp.config import Settings, flag, int_setting
-from subaru_mcp.credentials import op_read, resolve_secrets
 from subaru_mcp.errors import CarError
 from subaru_mcp.private_files import read_private_file, write_private_file
 from subaru_mcp.redact import register_secret
+from subaru_mcp.secret_sources import op_read, resolve_secrets
 
 ENV_EMAIL = "MEROSS_EMAIL"
 ENV_PASSWORD = "MEROSS_PASSWORD"  # noqa: S105 (variable name, not a secret)

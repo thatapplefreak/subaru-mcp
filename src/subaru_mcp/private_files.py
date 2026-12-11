@@ -37,12 +37,17 @@ def read_private_file(path: Path, what: str) -> str | None:
     """
     if not path.exists():
         return None
-    if path.stat().st_mode & 0o077:
-        raise CarError(
-            errors.AUTH_NOT_CONFIGURED,
-            f"{what} {path} is readable by others. Run: chmod 600 {path}",
-        )
+    refuse_if_shared(path.stat().st_mode, path, what)
     try:
         return path.read_text(encoding="utf-8")
     except OSError:
         raise CarError(errors.AUTH_NOT_CONFIGURED, f"{what} {path} cannot be read.") from None
+
+
+def refuse_if_shared(mode: int, path: Path, what: str) -> None:
+    """Raise ``AUTH_NOT_CONFIGURED`` if *mode* lets anyone but the owner read *path*."""
+    if mode & 0o077:
+        raise CarError(
+            errors.AUTH_NOT_CONFIGURED,
+            f"{what} {path} is readable by others. Run: chmod 600 {path}",
+        )

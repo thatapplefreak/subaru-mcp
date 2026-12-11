@@ -118,7 +118,7 @@ def test_missing_token_is_pointed_out(settings):
 
 
 def test_op_gets_the_token_in_its_environment_not_argv(monkeypatch):
-    from subaru_mcp import credentials
+    from subaru_mcp import secret_sources
 
     seen = {}
 
@@ -126,8 +126,8 @@ def test_op_gets_the_token_in_its_environment_not_argv(monkeypatch):
         seen["argv"], seen["env"] = argv, kwargs["env"]
         return type("Done", (), {"returncode": 0, "stdout": "value", "stderr": ""})()
 
-    monkeypatch.setattr(credentials.subprocess, "run", fake_run)
-    assert credentials.op_read("op://Automation/MySubaru/pin", FAKE_OP_TOKEN) == "value"
+    monkeypatch.setattr(secret_sources.subprocess, "run", fake_run)
+    assert secret_sources.op_read("op://Automation/MySubaru/pin", FAKE_OP_TOKEN) == "value"
     assert seen["argv"] == ["op", "read", "--no-newline", "op://Automation/MySubaru/pin"]
     assert seen["env"]["OP_SERVICE_ACCOUNT_TOKEN"] == FAKE_OP_TOKEN
     assert FAKE_OP_TOKEN not in " ".join(seen["argv"])
