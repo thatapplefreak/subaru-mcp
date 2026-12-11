@@ -78,6 +78,8 @@ class FakeLocal:
 
 
 class FakeCloud:
+    name = "cloud"
+
     def __init__(self, world: World) -> None:
         self.world = world
         self.connected = False
@@ -104,7 +106,7 @@ class FakeCloud:
             raise self.world.cloud_read_error
         return system_all(self.world.door, ip=self.world.ip)
 
-    async def set_door(self, channel, target_open):
+    async def set_door(self, target_open):
         error = self.world.cloud_set_error
         if isinstance(error, (NotSent, Offline)):
             raise error

@@ -186,7 +186,7 @@ async def test_exactly_one_opener_is_required(patched, opener, count):
 
 async def test_every_request_is_mqtt_only(patched):
     cloud = await connected()
-    await cloud.set_door(0, True)
+    await cloud.set_door(True)
     assert {c["override_transport_mode"] for c in patched.manager.calls} == {
         cloud_module.TransportMode.MQTT_ONLY
     }
@@ -212,7 +212,7 @@ async def test_request_failures_are_classified(patched, raised, expected):
 
     patched.execute = fail
     with pytest.raises(expected):
-        await cloud.set_door(0, False)
+        await cloud.set_door(False)
 
 
 async def test_a_broker_that_never_connects_means_nothing_was_sent(patched, monkeypatch):
@@ -221,7 +221,7 @@ async def test_a_broker_that_never_connects_means_nothing_was_sent(patched, monk
     patched.manager.connect_delay = 1
     calls_before = len(patched.manager.calls)
     with pytest.raises(NotSent):
-        await cloud.set_door(0, False)
+        await cloud.set_door(False)
     assert len(patched.manager.calls) == calls_before
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from subaru_mcp.garage import protocol
+from subaru_mcp.garage import local
 from subaru_mcp.garage.settings import DeviceRecord
 
 FAKE_UUID = "1912200000000000000048e1e9000001"
@@ -74,7 +74,7 @@ def reply_bytes(
             "payloadVersion": 1,
             "from": f"/appliance/{uuid}/publish",
             "timestamp": timestamp,
-            "sign": protocol.sign(reply_id, key, timestamp),
+            "sign": local.sign(reply_id, key, timestamp),
         },
         "payload": payload if payload is not None else {},
     }

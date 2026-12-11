@@ -2,13 +2,13 @@ import json
 
 import pytest
 
-from subaru_mcp.garage import protocol
+from subaru_mcp.garage import local, protocol
 
 from .garage_fakes import FAKE_IP, FAKE_KEY, FAKE_MAC, FAKE_UUID, reply_bytes, system_all
 
 
 def request(method="GET", namespace=protocol.SYSTEM_ALL) -> tuple[bytes, str]:
-    return protocol.build_message(
+    return local.build_message(
         method, namespace, {}, device_uuid=FAKE_UUID, key=FAKE_KEY, reply_topic="/app/1-a/subscribe"
     )
 
@@ -16,7 +16,7 @@ def request(method="GET", namespace=protocol.SYSTEM_ALL) -> tuple[bytes, str]:
 def test_check_reply_accepts_a_signed_reply_from_the_opener():
     body, message_id = request()
     reply = json.loads(reply_bytes(body))
-    assert protocol.check_reply(reply, key=FAKE_KEY, device_uuid=FAKE_UUID, message_id=message_id)
+    assert local.check_reply(reply, key=FAKE_KEY, device_uuid=FAKE_UUID, message_id=message_id)
 
 
 @pytest.mark.parametrize(
@@ -30,14 +30,14 @@ def test_check_reply_accepts_a_signed_reply_from_the_opener():
 def test_check_reply_rejects_replies_not_provably_from_the_opener(changes, reason):
     body, message_id = request()
     reply = json.loads(reply_bytes(body, **changes))
-    with pytest.raises(protocol.BadReply, match=reason):
-        protocol.check_reply(reply, key=FAKE_KEY, device_uuid=FAKE_UUID, message_id=message_id)
+    with pytest.raises(local.BadReply, match=reason):
+        local.check_reply(reply, key=FAKE_KEY, device_uuid=FAKE_UUID, message_id=message_id)
 
 
 @pytest.mark.parametrize("reply", [{}, {"header": "x"}, {"header": {"messageId": "a"}}])
 def test_check_reply_rejects_malformed_replies(reply):
-    with pytest.raises(protocol.BadReply):
-        protocol.check_reply(reply, key=FAKE_KEY, device_uuid=FAKE_UUID, message_id="a")
+    with pytest.raises(local.BadReply):
+        local.check_reply(reply, key=FAKE_KEY, device_uuid=FAKE_UUID, message_id="a")
 
 
 def test_parse_system_all_reads_the_door_and_identity():

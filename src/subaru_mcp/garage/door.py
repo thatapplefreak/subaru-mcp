@@ -39,7 +39,15 @@ from subaru_mcp.garage.activity import (
     ActivityLog,
 )
 from subaru_mcp.garage.cloud import CloudLink
-from subaru_mcp.garage.protocol import DoorState, MaybeSent, NotSent, Offline, Rejected, SendError
+from subaru_mcp.garage.protocol import (
+    DoorPath,
+    DoorState,
+    MaybeSent,
+    NotSent,
+    Offline,
+    Rejected,
+    SendError,
+)
 from subaru_mcp.garage.settings import (
     DeviceRecord,
     GarageSettings,
@@ -342,7 +350,9 @@ class Garage:
         device = self._device
         if device is not None and self._clock() >= self._lan_retry_at:
             try:
-                snapshot = protocol.parse_system_all(await self._local.read(device))
+                snapshot = protocol.parse_system_all(
+                    await local.LanPath(self._local, device).read()
+                )
             except SendError as exc:
                 self._lan_retry_at = self._clock() + LAN_RETRY_AFTER
                 _LOGGER.info("Garage: LAN read failed (%s); using the cloud", exc)
@@ -502,34 +512,33 @@ class Garage:
             )
         return result
 
+    def _command_paths(self, lan_works: bool) -> list[DoorPath]:
+        """The paths to try, in order: the LAN only if the pre-check read worked there."""
+        paths: list[DoorPath] = []
+        if lan_works and self._device is not None:
+            paths.append(local.LanPath(self._local, self._device))
+        if self._cloud is not None and self._cloud.connected:
+            paths.append(self._cloud)
+        return paths
+
     async def _send_once(self, attempt: CommandAttempt, lan_works: bool) -> bool:
         """Send the command once. Returns whether the opener acknowledged it.
 
-        Raises ``NotSent`` only when no path delivered it, ``Rejected`` when the
-        opener answered with an error.
+        The next path is tried only when the last one provably never sent it.
+        Raises ``NotSent`` when no path delivered it, ``Rejected`` when the opener
+        answered with an error.
         """
-        target_open = attempt.target == "open"
-        device = self._device
-        if lan_works and device is not None:
+        for path in self._command_paths(lan_works):
             try:
-                return await self._send_via(
-                    attempt, "local", lambda: self._local.set_door(device, target_open)
-                )
+                return await self._send_via(attempt, path)
             except NotSent as exc:
-                _LOGGER.warning("Garage: LAN command never left (%s); using the cloud", exc)
-        cloud = self._cloud
-        if cloud is None or not cloud.connected or device is None:
-            raise NotSent("no path to the opener")
-        return await self._send_via(
-            attempt, "cloud", lambda: cloud.set_door(device.channel, target_open)
-        )
+                _LOGGER.warning("Garage: %s command never left (%s)", path.name, exc)
+        raise NotSent("no path to the opener")
 
-    async def _send_via(
-        self, attempt: CommandAttempt, path: Path, send: Callable[[], Awaitable[None]]
-    ) -> bool:
-        attempt.path = path
+    async def _send_via(self, attempt: CommandAttempt, path: DoorPath) -> bool:
+        attempt.path = path.name
         try:
-            await send()
+            await path.set_door(attempt.target == "open")
         except NotSent:
             attempt.path = None
             raise
@@ -538,7 +547,7 @@ class Garage:
             raise
         except MaybeSent as exc:
             attempt.sent = True
-            _LOGGER.warning("Garage: %s command not acknowledged (%s)", path, exc)
+            _LOGGER.warning("Garage: %s command not acknowledged (%s)", path.name, exc)
             return False
         attempt.sent = True
         return True

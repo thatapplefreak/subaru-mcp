@@ -1,4 +1,9 @@
-"""Signed HTTP to the opener on the LAN.
+"""The LAN door path: signed HTTP to the opener, and the Meross message format.
+
+The message format is copied from ``meross-iot`` (``MerossManager._build_mqtt_message``,
+``utilities.mqtt.verify_message_signature`` and ``EncryptionSuiteMixin``) and
+checked against it in ``tests/test_garage_contract.py``. Nothing is guessed:
+CLAUDE.md forbids sending an unverified request format to real hardware.
 
 The one distinction that matters is whether a request could have reached the
 opener. ``NotSent`` means it provably did not: the connection was never
@@ -9,10 +14,18 @@ and the caller must not send it again by any path.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import ClassVar, Literal
 
 import aiohttp
+from Cryptodome.Cipher import AES
 
 from subaru_mcp.garage import protocol
 from subaru_mcp.garage.protocol import MaybeSent, NotSent, Rejected
@@ -22,6 +35,96 @@ _LOGGER = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 3.0
 READ_TIMEOUT = 8.0
+_IV = b"0000000000000000"
+
+
+# --- the message format -----------------------------------------------------------------
+
+
+def _md5(text: str) -> str:
+    return hashlib.md5(text.encode("utf-8")).hexdigest().lower()  # noqa: S324 (Meross protocol)
+
+
+def sign(message_id: str, key: str, timestamp: int) -> str:
+    return _md5(f"{message_id}{key}{timestamp}")
+
+
+def build_message(
+    method: Literal["GET", "SET"],
+    namespace: str,
+    payload: dict,
+    *,
+    device_uuid: str,
+    key: str,
+    reply_topic: str,
+    clock: Callable[[], float] = time.time,
+) -> tuple[bytes, str]:
+    """Serialize a request the way ``meross-iot`` does. Returns (bytes, message ID)."""
+    message_id = _md5(secrets.token_hex(8).upper())
+    timestamp = int(round(clock()))
+    data = {
+        "header": {
+            "from": reply_topic,
+            "messageId": message_id,
+            "method": method,
+            "namespace": namespace,
+            "payloadVersion": 1,
+            "sign": sign(message_id, key, timestamp),
+            "timestamp": timestamp,
+            "triggerSrc": "Android",
+            "uuid": device_uuid,
+        },
+        "payload": payload,
+    }
+    return json.dumps(data, separators=(",", ":")).encode("utf-8"), message_id
+
+
+def reply_topic(user_id: str, app_id: str) -> str:
+    return f"/app/{user_id}-{app_id}/subscribe"
+
+
+class BadReply(Exception):
+    """A reply that is not provably from the opener, for the message that was sent."""
+
+
+def check_reply(message: dict, *, key: str, device_uuid: str, message_id: str) -> dict:
+    """Verify a reply's signature, sender and message ID. Returns the whole message."""
+    header = message.get("header")
+    if not isinstance(header, dict):
+        raise BadReply("no header")
+    try:
+        signed = sign(str(header["messageId"]), key, int(header["timestamp"]))
+    except KeyError, TypeError, ValueError:
+        raise BadReply("incomplete header") from None
+    if not secrets.compare_digest(signed, str(header.get("sign", ""))):
+        raise BadReply("bad signature")
+    if header.get("messageId") != message_id:
+        raise BadReply("reply to another message")
+    sender = str(header.get("from", "")).split("/")
+    if len(sender) < 3 or sender[1] != "appliance" or sender[2] != device_uuid:
+        raise BadReply("reply from another device")
+    return message
+
+
+# --- encryption (newer firmware) ------------------------------------------------------
+
+
+def encryption_key(device_uuid: str, key: str, mac: str) -> bytes:
+    """``EncryptionSuiteMixin.set_encryption_key``."""
+    return _md5(device_uuid[3:22] + key[1:9] + mac + key[10:28]).encode("utf-8")
+
+
+def encrypt(data: bytes, cipher_key: bytes) -> str:
+    padded = data + bytes(16 - len(data) % 16)
+    return base64.b64encode(AES.new(cipher_key, AES.MODE_CBC, _IV).encrypt(padded)).decode()
+
+
+def decrypt(data: bytes, cipher_key: bytes) -> bytes:
+    plain = AES.new(cipher_key, AES.MODE_CBC, _IV).decrypt(base64.b64decode(data))
+    return plain.rstrip(b"\0")
+
+
+# --- the client -----------------------------------------------------------------------
 
 
 class LocalClient:
@@ -43,18 +146,18 @@ class LocalClient:
             raise NotSent("no LAN address known")
         if device.encrypted and not device.mac:
             raise NotSent("encryption needs the MAC address, which is not known")
-        body, message_id = protocol.build_message(
+        body, message_id = build_message(
             method,
             namespace,
             payload,
             device_uuid=device.uuid,
             key=device.key,
-            reply_topic=protocol.reply_topic(device.user_id, self._app_id),
+            reply_topic=reply_topic(device.user_id, self._app_id),
         )
         cipher_key = None
         if device.encrypted:
-            cipher_key = protocol.encryption_key(device.uuid, device.key, device.mac or "")
-            body = protocol.encrypt(body, cipher_key).encode()
+            cipher_key = encryption_key(device.uuid, device.key, device.mac or "")
+            body = encrypt(body, cipher_key).encode()
 
         timeout = aiohttp.ClientTimeout(
             total=None,
@@ -92,14 +195,14 @@ class LocalClient:
 
         try:
             if cipher_key is not None:
-                raw = protocol.decrypt(raw, cipher_key)
-            message = protocol.check_reply(
+                raw = decrypt(raw, cipher_key)
+            message = check_reply(
                 json.loads(raw.decode("utf-8")),
                 key=device.key,
                 device_uuid=device.uuid,
                 message_id=message_id,
             )
-        except protocol.BadReply as exc:
+        except BadReply as exc:
             raise MaybeSent(f"unverifiable reply ({exc})") from None
         except ValueError, UnicodeDecodeError:
             raise MaybeSent("unreadable reply") from None
@@ -111,3 +214,18 @@ class LocalClient:
             raise MaybeSent("unexpected reply type")
         result = message.get("payload")
         return result if isinstance(result, dict) else {}
+
+
+@dataclass(frozen=True)
+class LanPath:
+    """The LAN door path to one opener."""
+
+    client: LocalClient
+    device: DeviceRecord
+    name: ClassVar[Literal["local"]] = "local"
+
+    async def read(self) -> dict:
+        return await self.client.read(self.device)
+
+    async def set_door(self, target_open: bool) -> None:
+        await self.client.set_door(self.device, target_open)

@@ -1,6 +1,6 @@
 """Checks the garage code against the real ``meross-iot`` package.
 
-``garage/protocol.py`` copies the message format, signature and encryption from
+``garage/local.py`` copies the message format, signature and encryption from
 ``meross-iot`` so the LAN path can be controlled independently. These tests fail
 if the copy and the library drift apart, and if the private pieces of the library
 that ``garage/cloud.py`` relies on change shape.
@@ -20,7 +20,7 @@ from meross_iot.model.credentials import MerossCloudCreds
 from meross_iot.model.enums import Namespace
 from meross_iot.utilities.mqtt import verify_message_signature
 
-from subaru_mcp.garage import protocol
+from subaru_mcp.garage import local, protocol
 
 from .garage_fakes import FAKE_KEY, FAKE_MAC, FAKE_UUID
 
@@ -46,7 +46,7 @@ def test_namespaces_match_the_library():
 async def test_message_has_the_same_shape_as_the_librarys():
     manager = MerossManager(http_client=MerossHttpClient(cloud_credentials=fake_creds()))
     theirs, _ = manager._build_mqtt_message("SET", Namespace.GARAGE_DOOR_STATE, {"x": 1}, FAKE_UUID)
-    ours, message_id = protocol.build_message(
+    ours, message_id = local.build_message(
         "SET",
         protocol.GARAGE_DOOR_STATE,
         {"x": 1},
@@ -67,7 +67,7 @@ async def test_message_has_the_same_shape_as_the_librarys():
 
 
 def test_signature_verifies_with_the_librarys_check():
-    body, _ = protocol.build_message(
+    body, _ = local.build_message(
         "GET",
         protocol.SYSTEM_ALL,
         {},
@@ -107,13 +107,13 @@ def test_encryption_key_and_cipher_match_the_library():
     holder = SimpleNamespace(_encryption_key=None)
     holder._pad_to_16_bytes = functools.partial(EncryptionSuiteMixin._pad_to_16_bytes, holder)
     EncryptionSuiteMixin.set_encryption_key(holder, FAKE_UUID, FAKE_KEY, FAKE_MAC)
-    ours = protocol.encryption_key(FAKE_UUID, FAKE_KEY, FAKE_MAC)
+    ours = local.encryption_key(FAKE_UUID, FAKE_KEY, FAKE_MAC)
     assert ours == holder._encryption_key
 
     message = b'{"header":{},"payload":{}}'
     theirs = EncryptionSuiteMixin._ecdhe256_encrypt(holder, message)
-    assert protocol.encrypt(message, ours) == theirs
-    assert protocol.decrypt(theirs.encode(), ours) == message
+    assert local.encrypt(message, ours) == theirs
+    assert local.decrypt(theirs.encode(), ours) == message
 
 
 def test_private_library_pieces_used_by_cloud_py_still_exist():

@@ -142,12 +142,12 @@ async def test_no_lan_address_means_nothing_is_sent():
 
 
 async def test_encrypted_firmware_gets_encrypted_requests():
-    cipher_key = protocol.encryption_key(FAKE_UUID, FAKE_KEY, FAKE_MAC)
+    cipher_key = local.encryption_key(FAKE_UUID, FAKE_KEY, FAKE_MAC)
 
     def answer(body):
-        plain = protocol.decrypt(body, cipher_key)
+        plain = local.decrypt(body, cipher_key)
         reply = reply_bytes(plain, payload=system_all("closed"))
-        return FakeResponse(200, protocol.encrypt(reply, cipher_key).encode())
+        return FakeResponse(200, local.encrypt(reply, cipher_key).encode())
 
     client, sent = client_answering(answer)
     payload = await client.read(record(encrypted=True))

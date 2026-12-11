@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from typing import ClassVar, Literal
 
 from meross_iot.controller.device import BaseDevice
 from meross_iot.controller.mixins.garage import GarageOpenerMixin
@@ -58,11 +59,16 @@ class LoginRejected(CloudError):
 
 
 class CloudLink:
+    """The cloud door path, once connected. Also the source of pushes and the device record."""
+
+    name: ClassVar[Literal["cloud"]] = "cloud"
+
     def __init__(self, credentials: MerossCredentials) -> None:
         self._credentials = credentials
         self._http: MerossHttpClient | None = None
         self._manager: MerossManager | None = None
         self._device: BaseDevice | None = None
+        self._channel: int | None = None
 
     @property
     def connected(self) -> bool:
@@ -122,6 +128,7 @@ class CloudLink:
         snapshot = protocol.parse_system_all(payload)
         if snapshot.channel is None:
             raise CloudError("the opener does not report exactly one door")
+        self._channel = snapshot.channel
         return DeviceRecord(
             uuid=device.uuid,
             key=creds.key,
@@ -141,10 +148,10 @@ class CloudLink:
         """``GET Appliance.System.All`` over MQTT. Failures raise ``protocol.SendError``."""
         return await self._request("GET", Namespace.SYSTEM_ALL, {})
 
-    async def set_door(self, channel: int, target_open: bool) -> None:
-        if self._device is None:
+    async def set_door(self, target_open: bool) -> None:
+        if self._device is None or self._channel is None:
             raise NotSent("not connected to Meross")
-        payload = protocol.door_payload(self._device.uuid, channel, target_open)
+        payload = protocol.door_payload(self._device.uuid, self._channel, target_open)
         await self._request("SET", Namespace.GARAGE_DOOR_STATE, payload)
 
     async def _request(self, method: str, namespace: Namespace, payload: dict) -> dict:
