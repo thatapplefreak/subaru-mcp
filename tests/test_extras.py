@@ -164,12 +164,12 @@ def test_allowlist_holds_no_command_or_write_paths():
         ), path
 
 
-async def test_read_refuses_a_path_off_the_allowlist(car, controller):
-    async def operation(link):
-        return await link.get("/service/g2/unlock/execute.json")
+async def test_read_refuses_a_path_off_the_allowlist(car, controller, mysubaru):
+    async def operation(vehicle):
+        return await vehicle.get("/service/g2/unlock/execute.json")
 
     with pytest.raises(CarError) as raised:
-        await car.session.run(operation)
+        await mysubaru.run(operation)
     assert raised.value.code == errors.INTERNAL
     assert controller._connection.requests == []
 

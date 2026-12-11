@@ -16,8 +16,9 @@
   turned that exception into its own ``CarError``. A refusal this server decides
   on by itself, with no exception behind it, leaves the session alone.
 
-The operation gets a ``Link``: the controller, the VIN and a few checks. The VIN
-stays inside this module and the operations; it never appears in a return value.
+The operation gets a ``Vehicle``: subarulink's ``Controller``, the VIN and the checks
+every remote request needs. The VIN stays inside this module and the operations; it
+never appears in a return value.
 """
 
 from __future__ import annotations
@@ -78,10 +79,10 @@ def _outside_cause(exc: BaseException) -> BaseException | None:
 
 
 @dataclass(frozen=True)
-class Link:
-    """What an operation inside ``MySubaruSession.run`` works with."""
+class Vehicle:
+    """The one car, as an operation inside ``MySubaruSession.run`` sees it."""
 
-    ctrl: Any  # subarulink.Controller
+    ctrl: Any  # subarulink.Controller, already logged in
     vin: str
     has_pin: bool
 
@@ -95,16 +96,23 @@ class Link:
         if self.ctrl.invalid_pin_entered():
             raise translate(subarulink.PINLockoutProtect("PIN lockout"))
 
-    def plan(self) -> dict[str, Any]:
-        """What the plan supports, from the data returned at login."""
+    async def plan(self) -> dict[str, Any]:
+        """What the car and its plan support, from the data returned at login."""
         ctrl, vin = self.ctrl, self.vin
+        async with asyncio.timeout(FETCH_TIMEOUT):
+            lock_status = await ctrl.has_lock_status(vin)
         return {
             "telematics_generation": ctrl.get_api_gen(vin),
             "subscription_active": ctrl.get_subscription_status(vin),
             "remote_services": ctrl.get_remote_status(vin),
             "remote_engine_start": ctrl.get_res_status(vin),
             "tire_pressure": ctrl.has_tpms(vin),
+            "lock_status": lock_status,
         }
+
+    def raw(self) -> dict[str, Any]:
+        """Subaru's raw replies as subarulink last stored them."""
+        return self.ctrl.get_raw_data(self.vin)
 
     async def get(self, *paths: str, optional: bool = False) -> dict[str, Any]:
         """GET allowlisted read-only endpoints. Returns ``{path: data}``.
@@ -142,28 +150,28 @@ class MySubaruSession:
         *,
         credentials_loader: Callable[[Settings], Credentials] = load_credentials,
         controller_factory: Callable[..., Any] = subarulink.Controller,
-        session_factory: Callable[[], Any] = aiohttp.ClientSession,
+        http_factory: Callable[[], Any] = aiohttp.ClientSession,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._settings = settings
         self._credentials_loader = credentials_loader
         self._controller_factory = controller_factory
-        self._session_factory = session_factory
+        self._http_factory = http_factory
         self.clock = clock
         self._lock = asyncio.Lock()
         self._http: Any = None
-        self._link: Link | None = None
+        self._vehicle: Vehicle | None = None
         self._latched: CarError | None = None  # a login failure that must not be retried
         self._retry_after = 0.0
         self._session_at = 0.0  # when the current MySubaru session was logged in
 
-    async def run[T](self, operation: Callable[[Link], Awaitable[T]]) -> T:
+    async def run[T](self, operation: Callable[[Vehicle], Awaitable[T]]) -> T:
         """Run *operation* on a fresh session. Every failure is a ``CarError``."""
         async with self._lock:
             try:
-                link = await self._connect()
-                await self._ensure_session(link)
-                return await operation(link)
+                vehicle = await self._connect()
+                await self._ensure_session(vehicle)
+                return await operation(vehicle)
             except Exception as exc:
                 error = translate(exc)
                 if error.code == errors.AUTH_FAILURE:
@@ -178,15 +186,15 @@ class MySubaruSession:
                 raise error from None
 
     async def close(self) -> None:
-        http, self._http, self._link = self._http, None, None
+        http, self._http, self._vehicle = self._http, None, None
         if http is not None:
             await http.close()
 
-    async def _connect(self) -> Link:
+    async def _connect(self) -> Vehicle:
         if self._latched is not None:
             raise self._latched
-        if self._link is not None:
-            return self._link
+        if self._vehicle is not None:
+            return self._vehicle
         if self.clock() < self._retry_after:
             raise CarError(
                 errors.SERVICE_UNAVAILABLE,
@@ -199,7 +207,7 @@ class MySubaruSession:
                 "This device is not registered with MySubaru. Run `uv run subaru-mcp-login`.",
             )
         credentials = await asyncio.to_thread(self._credentials_loader, self._settings)
-        http = self._session_factory()
+        http = self._http_factory()
         try:
             ctrl = self._controller_factory(
                 http,
@@ -232,12 +240,12 @@ class MySubaruSession:
             raise
         register_secret(vins[0])  # belt and braces on top of the VIN pattern
         self._http = http
-        self._link = Link(ctrl, vins[0], credentials.pin is not None)
+        self._vehicle = Vehicle(ctrl, vins[0], credentials.pin is not None)
         self._session_at = self.clock()
         _LOGGER.info("Connected to MySubaru")
-        return self._link
+        return self._vehicle
 
-    async def _ensure_session(self, link: Link) -> None:
+    async def _ensure_session(self, vehicle: Vehicle) -> None:
         """Log in again unless the session is recent. Sends nothing to the car.
 
         subarulink keeps a session for four hours and, before most requests, asks
@@ -248,10 +256,10 @@ class MySubaruSession:
         """
         if self.clock() - self._session_at < SESSION_MAX_AGE:
             return
-        connection = link.ctrl._connection
+        connection = vehicle.ctrl._connection
         connection.reset_session()
         async with asyncio.timeout(FETCH_TIMEOUT):
-            renewed = await connection.validate_session(link.vin)
+            renewed = await connection.validate_session(vehicle.vin)
         if not renewed:
             raise CarError(
                 errors.SERVICE_UNAVAILABLE,

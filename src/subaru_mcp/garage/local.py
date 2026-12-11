@@ -221,11 +221,11 @@ class LanPath:
     """The LAN door path to one opener."""
 
     client: LocalClient
-    device: DeviceRecord
+    record: DeviceRecord
     name: ClassVar[Literal["local"]] = "local"
 
     async def read(self) -> dict:
-        return await self.client.read(self.device)
+        return await self.client.read(self.record)
 
     async def set_door(self, target_open: bool) -> None:
-        await self.client.set_door(self.device, target_open)
+        await self.client.set_door(self.record, target_open)

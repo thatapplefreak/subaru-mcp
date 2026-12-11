@@ -1,4 +1,5 @@
-"""MySubaru credentials, the secrets resolver both logins use, and the device ID.
+"""MySubaru credentials, the secrets resolver every login uses (MySubaru, Meross, GitHub),
+and the device ID.
 
 Secrets (MySubaru username, password, PIN) are read once at connect time:
 

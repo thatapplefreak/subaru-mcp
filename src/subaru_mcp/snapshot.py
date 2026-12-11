@@ -9,7 +9,7 @@ report that part. Nothing here talks to MySubaru, and no VIN is ever copied in.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import subarulink.const as sc
 
@@ -232,8 +232,10 @@ def build(
     return snapshot
 
 
+View = Literal["fuel", "odometer", "tire_pressure", "lock_status", "location"]
+
 # Each focused tool's part of the snapshot, and what to say when the car lacks it.
-_VIEWS: dict[str, tuple[tuple[str, ...], str | None]] = {
+_VIEWS: dict[View, tuple[tuple[str, ...], str | None]] = {
     "fuel": (("fuel",), None),
     "odometer": (("odometer_miles",), None),
     "tire_pressure": (
@@ -245,7 +247,7 @@ _VIEWS: dict[str, tuple[tuple[str, ...], str | None]] = {
 }
 
 
-def view(snapshot: dict, name: str) -> dict:
+def view(snapshot: dict, name: View) -> dict:
     """One focused tool's part of *snapshot*, with ``data_freshness`` and any wake budget."""
     keys, unsupported = _VIEWS[name]
     if unsupported is not None and snapshot[keys[0]] is None:

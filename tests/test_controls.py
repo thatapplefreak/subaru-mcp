@@ -15,6 +15,7 @@ from subaru_mcp.credentials import Credentials
 from subaru_mcp.errors import CarError
 from subaru_mcp.redact import redact
 from subaru_mcp.server import build_server
+from subaru_mcp.session import MySubaruSession
 
 from .conftest import FAKE_PASSWORD, FAKE_PIN, FAKE_USERNAME, FAKE_VIN
 
@@ -29,7 +30,7 @@ CONTROL_TOOLS = {
 }
 
 
-def make_controls(car, settings, clock, *, unlock=False, cooldown=30, cap=20) -> Controls:
+def make_controls(session, settings, clock, *, unlock=False, cooldown=30, cap=20) -> Controls:
     flagged = Settings(
         config_dir=settings.config_dir,
         state_dir=settings.state_dir,
@@ -44,13 +45,13 @@ def make_controls(car, settings, clock, *, unlock=False, cooldown=30, cap=20) ->
         noun="command",
         code=errors.COMMAND_BUDGET,
     )
-    return Controls(car.session, flagged, budget, clock)
+    return Controls(session, flagged, budget, clock)
 
 
 @pytest.fixture
-def controls(car, registered, controller, clock) -> Controls:
+def controls(car, registered, controller, clock, mysubaru) -> Controls:
     controller.controls_allowed = True
-    return make_controls(car, registered, clock, unlock=True)
+    return make_controls(mysubaru, registered, clock, unlock=True)
 
 
 def sent(controller) -> list[str]:
@@ -81,8 +82,8 @@ async def test_default_server_has_no_control_tools(car):
     assert names.isdisjoint(CONTROL_TOOLS | {"unlock"})
 
 
-async def test_enabled_server_adds_controls_marked_destructive(car, registered, clock):
-    server = build_server(car, make_controls(car, registered, clock))
+async def test_enabled_server_adds_controls_marked_destructive(car, registered, clock, mysubaru):
+    server = build_server(car, make_controls(mysubaru, registered, clock))
     async with Client(server) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
     assert CONTROL_TOOLS <= set(tools)
@@ -93,8 +94,8 @@ async def test_enabled_server_adds_controls_marked_destructive(car, registered, 
     assert not any(word in name for name in tools for word in ("execute", "raw", "request"))
 
 
-async def test_unlock_tool_appears_only_with_its_flag(car, registered, clock):
-    server = build_server(car, make_controls(car, registered, clock, unlock=True))
+async def test_unlock_tool_appears_only_with_its_flag(car, registered, clock, mysubaru):
+    server = build_server(car, make_controls(mysubaru, registered, clock, unlock=True))
     async with Client(server) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
     assert tools["unlock"].annotations.destructive_hint is True
@@ -106,10 +107,14 @@ async def test_unlock_tool_appears_only_with_its_flag(car, registered, clock):
 
 
 async def test_unlock_refuses_even_if_called_directly_without_the_flag(
-    car, registered, controller, clock
+    car,
+    registered,
+    controller,
+    clock,
+    mysubaru,
 ):
     controller.controls_allowed = True
-    locked_down = make_controls(car, registered, clock, unlock=False)
+    locked_down = make_controls(mysubaru, registered, clock, unlock=False)
     with pytest.raises(CarError) as raised:
         await locked_down.unlock()
     assert raised.value.code == errors.UNSUPPORTED
@@ -188,10 +193,15 @@ def test_vin_inside_a_service_request_id_is_scrubbed_from_logs():
 
 
 async def test_commands_need_remote_services_a_pin_and_no_pin_lockout(
-    car, registered, controller, session, clock
+    car,
+    registered,
+    controller,
+    session,
+    clock,
+    mysubaru,
 ):
     controller.controls_allowed = True
-    controls = make_controls(car, registered, clock)
+    controls = make_controls(mysubaru, registered, clock)
 
     controller.remote = False
     with pytest.raises(CarError) as raised:
@@ -208,18 +218,16 @@ async def test_commands_need_remote_services_a_pin_and_no_pin_lockout(
 
 
 async def test_commands_without_a_pin_are_refused(registered, controller, session, clock):
-    from subaru_mcp.car import Car
-
     controller.controls_allowed = True
-    car = Car(
+    no_pin = MySubaruSession(
         registered,
         credentials_loader=lambda _: Credentials(FAKE_USERNAME, FAKE_PASSWORD, None),
         controller_factory=lambda *a, **k: controller,
-        session_factory=lambda: session,
+        http_factory=lambda: session,
         clock=clock,
     )
     with pytest.raises(CarError) as raised:
-        await make_controls(car, registered, clock).lock()
+        await make_controls(no_pin, registered, clock).lock()
     assert raised.value.code == errors.AUTH_NOT_CONFIGURED
     assert sent(controller) == []
 
@@ -232,9 +240,11 @@ async def test_wrong_pin_from_subaru_becomes_pin_invalid(controls, controller):
     assert FAKE_PIN not in str(raised.value)
 
 
-async def test_command_budget_has_a_cooldown_and_a_daily_cap(car, registered, controller, clock):
+async def test_command_budget_has_a_cooldown_and_a_daily_cap(
+    car, registered, controller, clock, mysubaru
+):
     controller.controls_allowed = True
-    controls = make_controls(car, registered, clock, cooldown=30, cap=2)
+    controls = make_controls(mysubaru, registered, clock, cooldown=30, cap=2)
     await controls.lock()
     with pytest.raises(CarError) as raised:
         await controls.lock()
@@ -431,9 +441,11 @@ async def test_preset_edits_do_not_spend_the_command_budget(controls):
 # --- through the MCP server ----------------------------------------------------------------
 
 
-async def test_control_tools_end_to_end_with_clean_errors(car, registered, controller, clock):
+async def test_control_tools_end_to_end_with_clean_errors(
+    car, registered, controller, clock, mysubaru
+):
     controller.controls_allowed = True
-    server = build_server(car, make_controls(car, registered, clock, unlock=True))
+    server = build_server(car, make_controls(mysubaru, registered, clock, unlock=True))
     async with Client(server) as client:
         ok = await client.call_tool("lock", {}, raise_on_error=False)
         assert not ok.is_error and ok.data["confirmed"] is True

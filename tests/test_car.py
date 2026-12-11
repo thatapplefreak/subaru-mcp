@@ -7,6 +7,7 @@ import subarulink.const as sc
 from subaru_mcp import errors
 from subaru_mcp.car import Car
 from subaru_mcp.errors import CarError
+from subaru_mcp.session import MySubaruSession
 from subaru_mcp.snapshot import humanize_age
 
 from .conftest import FAKE_PASSWORD, FAKE_PIN, FAKE_USERNAME, FAKE_VIN
@@ -118,10 +119,13 @@ async def test_climate_presets_unsupported_without_remote_start(car, controller)
 
 async def test_no_device_id_means_run_the_login_script(settings, credentials, controller, session):
     car = Car(
-        settings,  # no device ID file
-        credentials_loader=lambda _: credentials,
-        controller_factory=lambda *a, **k: controller,
-        session_factory=lambda: session,
+        MySubaruSession(
+            settings,  # no device ID file
+            credentials_loader=lambda _: credentials,
+            controller_factory=lambda *a, **k: controller,
+            http_factory=lambda: session,
+        ),
+        settings,
     )
     with pytest.raises(CarError) as raised:
         await car.status()
@@ -304,11 +308,14 @@ async def test_refresh_without_a_pin_never_contacts_the_car(registered, controll
     from subaru_mcp.credentials import Credentials
 
     car = Car(
+        MySubaruSession(
+            registered,
+            credentials_loader=lambda _: Credentials(FAKE_USERNAME, FAKE_PASSWORD, None),
+            controller_factory=lambda *a, **k: controller,
+            http_factory=lambda: session,
+            clock=clock,
+        ),
         registered,
-        credentials_loader=lambda _: Credentials(FAKE_USERNAME, FAKE_PASSWORD, None),
-        controller_factory=lambda *a, **k: controller,
-        session_factory=lambda: session,
-        clock=clock,
     )
     with pytest.raises(CarError) as raised:
         await car.refresh()
@@ -336,7 +343,10 @@ def test_humanize_age(seconds, expected):
 
 
 async def test_an_operation_that_wraps_a_mysubaru_failure_still_drops_the_session(
-    car, controller, clock
+    car,
+    controller,
+    clock,
+    mysubaru,
 ):
     await car.status()
 
@@ -347,21 +357,21 @@ async def test_an_operation_that_wraps_a_mysubaru_failure_still_drops_the_sessio
             raise CarError(errors.UNCONFIRMED, "wrapped") from None
 
     with pytest.raises(CarError) as raised:
-        await car.session.run(wraps)
+        await mysubaru.run(wraps)
     assert raised.value.code == errors.UNCONFIRMED
     clock.advance(seconds=5)
     await car.status()
     assert controller._connection.resets == 1
 
 
-async def test_a_refusal_with_no_cause_keeps_the_session(car, controller, clock):
+async def test_a_refusal_with_no_cause_keeps_the_session(car, controller, clock, mysubaru):
     await car.status()
 
     async def refuses(link):
         raise CarError(errors.INVALID_ARGUMENT, "no")
 
     with pytest.raises(CarError):
-        await car.session.run(refuses)
+        await mysubaru.run(refuses)
     clock.advance(seconds=5)
     await car.status()
     assert controller._connection.resets == 0

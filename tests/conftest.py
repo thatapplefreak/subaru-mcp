@@ -15,6 +15,7 @@ from subaru_mcp.car import Car
 from subaru_mcp.config import Settings
 from subaru_mcp.credentials import Credentials
 from subaru_mcp.private_files import write_private_file
+from subaru_mcp.session import MySubaruSession
 
 from .replies import EXTRA_REPLIES, HEALTH_ITEMS, LIVE_FEATURES
 
@@ -368,18 +369,28 @@ def session() -> FakeSession:
 
 
 @pytest.fixture
-def car(registered, credentials, controller, session, clock) -> Car:
+def mysubaru(registered, credentials, controller, session, clock) -> MySubaruSession:
+    """The MySubaru session, on the fake controller."""
+
     def factory(*args, **kwargs):
         controller.init_args, controller.init_kwargs = args, kwargs
         return controller
 
-    return Car(
+    return MySubaruSession(
         registered,
         credentials_loader=lambda _settings: credentials,
         controller_factory=factory,
-        session_factory=lambda: session,
+        http_factory=lambda: session,
+        clock=clock,
+    )
+
+
+@pytest.fixture
+def car(mysubaru, registered, clock) -> Car:
+    return Car(
+        mysubaru,
+        registered,
         budget=Budget(
             registered.wake_log_path, registered.wake_cooldown, registered.wake_daily_cap, clock
         ),
-        clock=clock,
     )

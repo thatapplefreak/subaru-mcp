@@ -28,7 +28,7 @@ BOUNDARY_ALERT = "/service/g2/geoFence/fetch.json"
 SPEED_ALERT = "/service/g2/speedFence/fetch.json"
 CURFEW_ALERT = "/service/g2/curfew/fetch.json"
 
-# The only paths Car._read() will request. Nothing a tool caller sends can add to it.
+# The only paths Vehicle.get() will request. Nothing a tool caller sends can add to it.
 READ_ENDPOINTS = frozenset(
     {
         MAINTENANCE_SCHEDULE,

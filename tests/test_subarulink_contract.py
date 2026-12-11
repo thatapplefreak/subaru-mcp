@@ -14,6 +14,7 @@ import subarulink
 
 from subaru_mcp import extras
 from subaru_mcp.car import Car
+from subaru_mcp.session import MySubaruSession
 
 from .conftest import FAKE_VIN, FakeConnection, FakeController
 from .replies import EXTRA_REPLIES
@@ -171,10 +172,13 @@ class CannedSession:
 def real_car(registered, credentials, clock):
     session = CannedSession()
     car = Car(
+        MySubaruSession(
+            registered,
+            credentials_loader=lambda _: credentials,
+            http_factory=lambda: session,  # real subarulink.Controller on top
+            clock=clock,
+        ),
         registered,
-        credentials_loader=lambda _: credentials,
-        session_factory=lambda: session,  # real subarulink.Controller on top
-        clock=clock,
     )
     return car, session
 
@@ -228,7 +232,7 @@ async def test_extra_reads_work_through_the_real_connection(real_car):
 
 
 def test_private_connection_this_project_relies_on_still_exists():
-    """car.py reaches into Controller._connection. Fail loudly if subarulink changes it."""
+    """session.py reaches into Controller._connection. Fail loudly if subarulink changes it."""
     from subarulink.connection import Connection
 
     controller = subarulink.Controller(None, "u", "p", 1, "0000", "test")
@@ -238,7 +242,7 @@ def test_private_connection_this_project_relies_on_still_exists():
         real = list(inspect.signature(getattr(Connection, name)).parameters)
         assert fake == real[: len(fake)], name
         assert inspect.iscoroutinefunction(getattr(Connection, name)), name
-    # Car._ensure_session() drops the cookie so that the session check logs in again.
+    # MySubaruSession._ensure_session() drops the cookie so that the session check logs in again.
     assert list(inspect.signature(Connection.reset_session).parameters) == ["self"]
     assert not inspect.iscoroutinefunction(Connection.reset_session)
 

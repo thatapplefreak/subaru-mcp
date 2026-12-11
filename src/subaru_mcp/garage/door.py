@@ -96,7 +96,7 @@ class Reading:
             "checked_at": local_iso(self.checked_at),
         }
         if self.last_changed is not None:
-            result["last_changed"] = self.last_changed.isoformat(timespec="seconds")
+            result["last_changed"] = local_iso(self.last_changed)
         result["source"] = self.source
         return result
 
@@ -143,14 +143,8 @@ class Garage:
         self._activity = activity or ActivityLog(
             settings.activity_path, settings.activity_retention, clock
         )
-        self._budget = budget or Budget(
-            settings.command_log_path,
-            settings.command_cooldown,
-            settings.command_daily_cap,
-            clock,
-            noun="command",
-            code=errors.COMMAND_BUDGET,
-            reason="so the door cannot be cycled over and over",
+        self._budget = budget or Budget.for_commands(
+            settings, clock, reason="so the door cannot be cycled over and over"
         )
         self._clock = clock
         self._sleep = sleep
@@ -466,7 +460,7 @@ class Garage:
             }
 
         try:
-            with self._budget.spend(refund_on=(NotSent,)):
+            with self._budget.charge(refund_on=(NotSent,)):
                 deadline = self._clock() + CONFIRM_TIMEOUT
                 acknowledged = await self._send_once(attempt, lan_works)
         except NotSent as exc:

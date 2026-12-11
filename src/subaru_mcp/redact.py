@@ -38,7 +38,7 @@ _known_secrets: set[str] = set()
 
 
 def register_secret(value: str | None) -> None:
-    """Remember a secret value so it is removed from all later log output."""
+    """Remember a secret value so it is removed from all later log output and tool results."""
     if value and len(value) >= _MIN_LITERAL_LENGTH:
         _known_secrets.add(value)
 

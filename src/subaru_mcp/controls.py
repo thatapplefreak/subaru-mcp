@@ -30,7 +30,7 @@ from subaru_mcp import errors
 from subaru_mcp.budget import Budget
 from subaru_mcp.config import Settings
 from subaru_mcp.errors import CarError, log_detail
-from subaru_mcp.session import NOT_SENT_TO_CAR, Link, MySubaruSession
+from subaru_mcp.session import NOT_SENT_TO_CAR, MySubaruSession, Vehicle
 from subaru_mcp.times import local_iso
 
 _LOGGER = logging.getLogger(__name__)
@@ -97,13 +97,8 @@ class Controls:
         self._session = session
         self._clock = clock
         self.unlock_enabled = settings.enable_unlock
-        self._budget = budget or Budget(
-            settings.command_log_path,
-            settings.command_cooldown,
-            settings.command_daily_cap,
-            clock,
-            noun="command",
-            code=errors.COMMAND_BUDGET,
+        self._budget = budget or Budget.for_commands(
+            settings, clock, reason="so the car is not sent commands over and over"
         )
 
     def budget(self) -> dict:
@@ -118,12 +113,12 @@ class Controls:
         prepare: Callable[[Any, str], Awaitable[Any]] | None = None,
     ) -> dict:
 
-        async def operation(link: Link) -> dict:
-            ctrl, vin = link.ctrl, link.vin
-            link.require_remote("command")
+        async def operation(vehicle: Vehicle) -> dict:
+            ctrl, vin = vehicle.ctrl, vehicle.vin
+            vehicle.require_remote("command")
             if prepare is not None:
                 await prepare(ctrl, vin)  # validation that must pass before anything is sent
-            with self._budget.spend(refund_on=NOT_SENT_TO_CAR):
+            with self._budget.charge(refund_on=NOT_SENT_TO_CAR):
                 _LOGGER.info("Command %s: sending", name)
                 try:
                     async with asyncio.timeout(COMMAND_TIMEOUT):
@@ -232,10 +227,10 @@ class Controls:
 
     async def _edit_presets(self, name: str, edit: Callable[[Any, str], Awaitable[dict]]) -> dict:
 
-        async def operation(link: Link) -> dict:
+        async def operation(vehicle: Vehicle) -> dict:
             try:
                 async with asyncio.timeout(COMMAND_TIMEOUT):
-                    return await edit(link.ctrl, link.vin)
+                    return await edit(vehicle.ctrl, vehicle.vin)
             except subarulink.SubaruException as exc:
                 # subarulink re-validates every preset it saves, including ones made in
                 # the MySubaru app with settings it does not know (seat cooling).

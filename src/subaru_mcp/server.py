@@ -30,6 +30,7 @@ from subaru_mcp.config import Settings
 from subaru_mcp.controls import Controls
 from subaru_mcp.errors import CarError, translate
 from subaru_mcp.redact import install_log_scrubbing, scrub
+from subaru_mcp.session import MySubaruSession
 
 if TYPE_CHECKING:  # the garage package imports meross-iot, which is only loaded when enabled
     from subaru_mcp.garage.door import Garage
@@ -416,8 +417,9 @@ def main(argv: list[str] | None = None) -> None:
     logging.getLogger("meross_iot").setLevel(logging.CRITICAL)
 
     settings = Settings.from_env()
-    car = Car(settings)
-    controls = Controls(car.session, settings) if settings.enable_controls else None
+    session = MySubaruSession(settings)
+    car = Car(session, settings)
+    controls = Controls(session, settings) if settings.enable_controls else None
     try:
         garage = _build_garage(settings)
     except CarError as exc:

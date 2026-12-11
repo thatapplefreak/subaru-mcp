@@ -59,7 +59,7 @@ class LoginRejected(CloudError):
 
 
 class CloudLink:
-    """The cloud door path, once connected. Also the source of pushes and the device record."""
+    """The cloud door path, once connected. Also where pushes and the opener's record come from."""
 
     name: ClassVar[Literal["cloud"]] = "cloud"
 
