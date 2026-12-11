@@ -8,12 +8,12 @@ import subarulink.const as sc
 from fastmcp import Client
 
 from subaru_mcp import errors
+from subaru_mcp.budget import Budget
 from subaru_mcp.config import Credentials, Settings
 from subaru_mcp.controls import Controls
 from subaru_mcp.errors import CarError
 from subaru_mcp.redact import redact
 from subaru_mcp.server import build_server
-from subaru_mcp.wake import WakeBudget
 
 from .conftest import FAKE_PASSWORD, FAKE_PIN, FAKE_USERNAME, FAKE_VIN
 
@@ -35,7 +35,7 @@ def make_controls(car, settings, clock, *, unlock=False, cooldown=30, cap=20) ->
         enable_controls=True,
         enable_unlock=unlock,
     )
-    budget = WakeBudget(
+    budget = Budget(
         flagged.command_log_path,
         timedelta(seconds=cooldown),
         cap,
@@ -453,3 +453,11 @@ async def test_control_tools_end_to_end_with_clean_errors(car, registered, contr
     assert sent(controller) == ["lock"]
     for result in (ok, bad):
         assert FAKE_VIN not in str(result.content) + str(result.structured_content)
+
+
+async def test_a_command_subaru_refuses_before_sending_gets_its_budget_back(controls, controller):
+    controller.command_error = subarulink.VehicleNotSupported("no plan for it")
+    with pytest.raises(CarError) as raised:
+        await controls.lock()
+    assert raised.value.code == errors.UNSUPPORTED
+    assert controls.budget()["commands_in_last_24h"] == 0

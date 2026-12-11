@@ -1,17 +1,21 @@
-"""Wake budget: limits how often the car's telematics unit is woken.
+"""Budgets: how often the car may be woken and how often commands may be sent.
 
 Every wake draws on the 12V battery, which a car that sits for long stretches
-cannot spare. The budget is a cooldown between wakes plus a cap per rolling 24
-hours. It is persisted so a restart does not reset it, and an attempt is charged
-when the request is sent, because a request that later fails may still have
-woken the car.
+cannot spare, and a command acts on the real car or door. A budget is a cooldown
+plus a cap per rolling 24 hours, persisted so a restart does not reset it.
+
+``spend()`` is the only way to use one. It charges before the request is sent,
+because a request that later fails may still have reached the car or door, and
+refunds the charge only when the request provably never left this server: the
+caller names which exceptions prove that, and nothing else refunds.
 """
 
 from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -26,7 +30,7 @@ def _local_iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="seconds")
 
 
-class WakeBudget:
+class Budget:
     def __init__(
         self,
         path: Path,
@@ -72,11 +76,22 @@ class WakeBudget:
             candidates.append(wakes[-self._daily_cap] + _DAY)
         return max(candidates) if candidates else None
 
-    def reserve(self) -> float:
-        """Charge one wake to the budget, or raise ``WAKE_BUDGET`` if none is left.
+    @contextmanager
+    def spend(self, *, refund_on: tuple[type[BaseException], ...] = ()) -> Iterator[None]:
+        """Charge one request, then send it inside the ``with`` block.
 
-        Returns the charge's timestamp, for ``release``.
+        Raises the budget's code, before anything is sent, if none is left. The
+        charge is refunded only when one of *refund_on* escapes the block: name only
+        exceptions that prove the request never left this server.
         """
+        stamp = self._reserve()
+        try:
+            yield
+        except refund_on:
+            self._release(stamp)
+            raise
+
+    def _reserve(self) -> float:
         if self._daily_cap <= 0:
             raise CarError(self._code, f"The {self._noun} daily cap is 0, so this is disabled.")
         wakes = self._load()
@@ -92,8 +107,7 @@ class WakeBudget:
         write_private_file(self._path, json.dumps(wakes))
         return stamp
 
-    def release(self, stamp: float) -> None:
-        """Undo a charge for a request that provably never left this machine."""
+    def _release(self, stamp: float) -> None:
         wakes = self._load()
         if stamp in wakes:
             wakes.remove(stamp)

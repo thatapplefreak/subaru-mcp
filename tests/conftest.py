@@ -10,9 +10,9 @@ import pytest
 import subarulink
 import subarulink.const as sc
 
+from subaru_mcp.budget import Budget
 from subaru_mcp.car import Car
 from subaru_mcp.config import Credentials, Settings, write_private_file
-from subaru_mcp.wake import WakeBudget
 
 from .replies import EXTRA_REPLIES, HEALTH_ITEMS, LIVE_FEATURES
 
@@ -376,7 +376,7 @@ def car(registered, credentials, controller, session, clock) -> Car:
         credentials_loader=lambda _settings: credentials,
         controller_factory=factory,
         session_factory=lambda: session,
-        budget=WakeBudget(
+        budget=Budget(
             registered.wake_log_path, registered.wake_cooldown, registered.wake_daily_cap, clock
         ),
         clock=clock,

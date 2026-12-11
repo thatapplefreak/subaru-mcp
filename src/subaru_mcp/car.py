@@ -26,10 +26,10 @@ import subarulink
 import subarulink.const as sc
 
 from subaru_mcp import errors, extras
+from subaru_mcp.budget import Budget
 from subaru_mcp.config import Credentials, Settings, load_credentials
 from subaru_mcp.errors import CarError
-from subaru_mcp.session import FETCH_TIMEOUT, Link, MySubaruSession
-from subaru_mcp.wake import WakeBudget
+from subaru_mcp.session import FETCH_TIMEOUT, NOT_SENT_TO_CAR, Link, MySubaruSession
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -210,7 +210,7 @@ class Car:
         credentials_loader: Callable[[Settings], Credentials] = load_credentials,
         controller_factory: Callable[..., Any] = subarulink.Controller,
         session_factory: Callable[[], Any] = aiohttp.ClientSession,
-        budget: WakeBudget | None = None,
+        budget: Budget | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.session = MySubaruSession(
@@ -221,7 +221,7 @@ class Car:
             clock=clock,
         )
         self._clock = clock
-        self._budget = budget or WakeBudget(
+        self._budget = budget or Budget(
             settings.wake_log_path, settings.wake_cooldown, settings.wake_daily_cap, clock
         )
 
@@ -330,10 +330,10 @@ class Car:
 
         async def operation(link: Link) -> dict:
             link.require_remote("refresh")
-            self._budget.reserve()
-            _LOGGER.info("Waking the car for a status refresh")
-            async with asyncio.timeout(WAKE_TIMEOUT):
-                confirmed = await link.ctrl.update(link.vin, force=True)
+            with self._budget.spend(refund_on=NOT_SENT_TO_CAR):
+                _LOGGER.info("Waking the car for a status refresh")
+                async with asyncio.timeout(WAKE_TIMEOUT):
+                    confirmed = await link.ctrl.update(link.vin, force=True)
             if not confirmed:
                 raise CarError(
                     errors.VEHICLE_UNAVAILABLE,

@@ -28,10 +28,10 @@ import subarulink
 import subarulink.const as sc
 
 from subaru_mcp import errors
+from subaru_mcp.budget import Budget
 from subaru_mcp.config import Settings
 from subaru_mcp.errors import CarError, log_detail
 from subaru_mcp.session import NOT_SENT_TO_CAR, Link, MySubaruSession
-from subaru_mcp.wake import WakeBudget
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,13 +81,13 @@ class Controls:
         self,
         session: MySubaruSession,
         settings: Settings,
-        budget: WakeBudget | None = None,
+        budget: Budget | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._session = session
         self._clock = clock
         self.unlock_enabled = settings.enable_unlock
-        self._budget = budget or WakeBudget(
+        self._budget = budget or Budget(
             settings.command_log_path,
             settings.command_cooldown,
             settings.command_daily_cap,
@@ -113,29 +113,29 @@ class Controls:
             link.require_remote("command")
             if prepare is not None:
                 await prepare(ctrl, vin)  # validation that must pass before anything is sent
-            self._budget.reserve()
-            _LOGGER.info("Command %s: sending", name)
-            try:
-                async with asyncio.timeout(COMMAND_TIMEOUT):
-                    confirmed = await send(ctrl, vin)
-            except (subarulink.RemoteServiceFailure, TimeoutError) as exc:
-                _LOGGER.warning("Command %s: not confirmed (%s)", name, log_detail(exc))
-                raise CarError(
-                    errors.UNCONFIRMED,
-                    f"The car did not confirm `{name}`.{_reason(exc)} {unconfirmed}",
-                ) from None
-            except NOT_SENT_TO_CAR:
-                raise
-            except subarulink.SubaruException as exc:
-                # MySubaru failed somewhere between accepting the request and reporting
-                # its result. Whether the car acted is unknown, so it must not read as
-                # a plain failure that a client would retry. The session sees the
-                # cause and will not reuse itself.
-                _LOGGER.warning("Command %s: MySubaru error (%s)", name, log_detail(exc))
-                raise CarError(
-                    errors.UNCONFIRMED,
-                    f"MySubaru returned an error while `{name}` was being sent. {unconfirmed}",
-                ) from None
+            with self._budget.spend(refund_on=NOT_SENT_TO_CAR):
+                _LOGGER.info("Command %s: sending", name)
+                try:
+                    async with asyncio.timeout(COMMAND_TIMEOUT):
+                        confirmed = await send(ctrl, vin)
+                except (subarulink.RemoteServiceFailure, TimeoutError) as exc:
+                    _LOGGER.warning("Command %s: not confirmed (%s)", name, log_detail(exc))
+                    raise CarError(
+                        errors.UNCONFIRMED,
+                        f"The car did not confirm `{name}`.{_reason(exc)} {unconfirmed}",
+                    ) from None
+                except NOT_SENT_TO_CAR:
+                    raise  # nothing reached the car: the budget refunds the charge
+                except subarulink.SubaruException as exc:
+                    # MySubaru failed somewhere between accepting the request and reporting
+                    # its result. Whether the car acted is unknown, so it must not read as
+                    # a plain failure that a client would retry. The session sees the
+                    # cause and will not reuse itself.
+                    _LOGGER.warning("Command %s: MySubaru error (%s)", name, log_detail(exc))
+                    raise CarError(
+                        errors.UNCONFIRMED,
+                        f"MySubaru returned an error while `{name}` was being sent. {unconfirmed}",
+                    ) from None
             if not confirmed:
                 _LOGGER.warning("Command %s: not confirmed", name)
                 raise CarError(

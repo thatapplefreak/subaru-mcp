@@ -26,6 +26,7 @@ from typing import Literal
 from meross_iot.utilities.mqtt import generate_client_and_app_id
 
 from subaru_mcp import errors
+from subaru_mcp.budget import Budget
 from subaru_mcp.errors import CarError
 from subaru_mcp.garage import cloud as cloud_link
 from subaru_mcp.garage import local, protocol
@@ -47,7 +48,6 @@ from subaru_mcp.garage.settings import (
     load_device_record,
     save_device_record,
 )
-from subaru_mcp.wake import WakeBudget
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ class Garage:
         cloud_factory: Callable[[MerossCredentials], CloudLink] = CloudLink,
         local_client: local.LocalClient | None = None,
         activity: ActivityLog | None = None,
-        budget: WakeBudget | None = None,
+        budget: Budget | None = None,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -135,7 +135,7 @@ class Garage:
         self._activity = activity or ActivityLog(
             settings.activity_path, settings.activity_retention, clock
         )
-        self._budget = budget or WakeBudget(
+        self._budget = budget or Budget(
             settings.command_log_path,
             settings.command_cooldown,
             settings.command_daily_cap,
@@ -455,12 +455,11 @@ class Garage:
                 "note": f"The door was already {target}. Nothing was sent.",
             }
 
-        charge = self._budget.reserve()
-        deadline = self._clock() + CONFIRM_TIMEOUT
         try:
-            acknowledged = await self._send_once(attempt, lan_works)
+            with self._budget.spend(refund_on=(NotSent,)):
+                deadline = self._clock() + CONFIRM_TIMEOUT
+                acknowledged = await self._send_once(attempt, lan_works)
         except NotSent as exc:
-            self._budget.release(charge)
             _LOGGER.warning("Garage: command not sent (%s)", exc)
             raise CarError(
                 errors.SERVICE_UNAVAILABLE,
