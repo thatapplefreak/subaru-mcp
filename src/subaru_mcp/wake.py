@@ -36,8 +36,10 @@ class WakeBudget:
         *,
         noun: str = "wake",
         code: str = errors.WAKE_BUDGET,
+        reason: str = "to protect the 12V battery",
     ) -> None:
         self._noun = noun
+        self._reason = reason
         self._code = code
         self._path = path
         self._cooldown = cooldown.total_seconds()
@@ -79,7 +81,7 @@ class WakeBudget:
         if next_allowed is not None:
             raise CarError(
                 self._code,
-                f"The {self._noun} budget is spent, to protect the 12V battery. "
+                f"The {self._noun} budget is spent, {self._reason}. "
                 f"Next {self._noun} allowed at {_local_iso(next_allowed)}.",
             )
         wakes.append(self._clock())
