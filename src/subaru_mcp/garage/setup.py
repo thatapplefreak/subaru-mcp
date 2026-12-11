@@ -41,7 +41,7 @@ async def run(say: Callable[[str], None] = print) -> int:
     async def ignore(namespace: str, data: dict) -> None:
         return None
 
-    link = CloudLink(credentials, garage_settings.api_base_url)
+    link = CloudLink(credentials)
     say("Logging in to Meross...")
     try:
         record = await link.connect(ignore)
@@ -64,8 +64,14 @@ async def run(say: Callable[[str], None] = print) -> int:
         client = local.LocalClient(app_id=generate_client_and_app_id()[0])
         try:
             snapshot = protocol.parse_system_all(await client.read(record))
-        except local.LocalError as exc:
+        except protocol.SendError as exc:
             say(f"The opener did not answer on the LAN ({exc}). The server will use the cloud.")
+            try:
+                snapshot = protocol.parse_system_all(await link.read())
+            except protocol.SendError as cloud_exc:
+                say(f"The cloud could not read the door either ({cloud_exc}).")
+                return 1
+            say(f"Door, read through the cloud: {snapshot.door}.")
         else:
             say(f"The opener answered on the LAN. Door: {snapshot.door}.")
     finally:

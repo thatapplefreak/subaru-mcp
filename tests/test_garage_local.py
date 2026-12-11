@@ -7,6 +7,7 @@ import aiohttp
 import pytest
 
 from subaru_mcp.garage import local, protocol
+from subaru_mcp.garage.protocol import MaybeSent, NotSent, Rejected, SendError
 
 from .garage_fakes import FAKE_IP, FAKE_KEY, FAKE_MAC, FAKE_UUID, record, reply_bytes, system_all
 
@@ -87,7 +88,7 @@ async def test_set_door_sends_exactly_the_librarys_payload():
 )
 async def test_connect_failures_are_not_reached(failure):
     client, _ = client_answering(lambda body: failure)
-    with pytest.raises(local.NotReached):
+    with pytest.raises(NotSent):
         await client.set_door(record(), target_open=True)
 
 
@@ -120,7 +121,7 @@ async def test_connect_failures_are_not_reached(failure):
 )
 async def test_failures_after_sending_are_maybe_reached(answer):
     client, sent = client_answering(answer)
-    with pytest.raises(local.MaybeReached):
+    with pytest.raises(MaybeSent):
         await client.set_door(record(), target_open=True)
     assert len(sent) == 1
 
@@ -129,13 +130,13 @@ async def test_an_error_reply_is_rejected():
     client, _ = client_answering(
         lambda body: FakeResponse(200, reply_bytes(body, method_suffix="ERROR"))
     )
-    with pytest.raises(local.Rejected):
+    with pytest.raises(Rejected):
         await client.set_door(record(), target_open=True)
 
 
 async def test_no_lan_address_means_nothing_is_sent():
     client, sent = client_answering(lambda body: FakeResponse(200, reply_bytes(body)))
-    with pytest.raises(local.NotReached):
+    with pytest.raises(NotSent):
         await client.read(record(lan_ip=None))
     assert sent == []
 
@@ -156,14 +157,14 @@ async def test_encrypted_firmware_gets_encrypted_requests():
 
 async def test_encryption_without_a_mac_is_not_attempted():
     client, sent = client_answering(lambda body: FakeResponse(200, b""))
-    with pytest.raises(local.NotReached):
+    with pytest.raises(NotSent):
         await client.read(record(encrypted=True, mac=None))
     assert sent == []
 
 
 async def test_error_messages_carry_no_device_data():
     client, _ = client_answering(lambda body: FakeResponse(200, reply_bytes(body, key="f" * 32)))
-    with pytest.raises(local.LocalError) as caught:
+    with pytest.raises(SendError) as caught:
         await client.read(record())
     for value in (FAKE_UUID, FAKE_KEY, FAKE_IP, FAKE_MAC):
         assert value not in str(caught.value)

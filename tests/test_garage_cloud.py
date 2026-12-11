@@ -14,6 +14,7 @@ from meross_iot.model.http.exception import BadLoginException, MissingMFA
 
 from subaru_mcp.garage import cloud as cloud_module
 from subaru_mcp.garage.cloud import CloudLink
+from subaru_mcp.garage.protocol import MaybeSent, NotSent, Offline, Rejected
 from subaru_mcp.garage.settings import MerossCredentials
 
 from .garage_fakes import (
@@ -120,7 +121,7 @@ def patched(monkeypatch, opener):
 
 
 def link() -> CloudLink:
-    return CloudLink(MerossCredentials(FAKE_EMAIL, FAKE_MEROSS_PASSWORD), "https://iotx-us.example")
+    return CloudLink(MerossCredentials(FAKE_EMAIL, FAKE_MEROSS_PASSWORD))
 
 
 async def connected(pushes=None) -> CloudLink:
@@ -197,10 +198,10 @@ async def test_every_request_is_mqtt_only(patched):
 @pytest.mark.parametrize(
     ("raised", "expected"),
     [
-        (CommandTimeoutError("m", FAKE_UUID, 10), cloud_module.MaybeSent),
-        (CommandError({"error": 1}), cloud_module.Rejected),
-        (Exception("MQTT client not connected."), cloud_module.NotSent),
-        (RuntimeError("other"), cloud_module.MaybeSent),
+        (CommandTimeoutError("m", FAKE_UUID, 10), MaybeSent),
+        (CommandError({"error": 1}), Rejected),
+        (Exception("MQTT client not connected."), NotSent),
+        (RuntimeError("other"), MaybeSent),
     ],
 )
 async def test_request_failures_are_classified(patched, raised, expected):
@@ -219,7 +220,7 @@ async def test_a_broker_that_never_connects_means_nothing_was_sent(patched, monk
     monkeypatch.setattr(cloud_module, "CONNECT_TIMEOUT", 0.01)
     patched.manager.connect_delay = 1
     calls_before = len(patched.manager.calls)
-    with pytest.raises(cloud_module.NotSent):
+    with pytest.raises(NotSent):
         await cloud.set_door(0, False)
     assert len(patched.manager.calls) == calls_before
 
@@ -228,7 +229,7 @@ async def test_an_offline_opener_is_not_asked(patched, opener):
     cloud = await connected()
     opener.online_status = OnlineStatus.OFFLINE
     calls_before = len(patched.manager.calls)
-    with pytest.raises(cloud_module.Offline):
+    with pytest.raises(Offline):
         await cloud.read()
     assert len(patched.manager.calls) == calls_before
 

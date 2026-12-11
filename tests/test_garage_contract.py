@@ -22,9 +22,7 @@ from meross_iot.utilities.mqtt import verify_message_signature
 
 from subaru_mcp.garage import protocol
 
-FAKE_UUID = "1912200000000000000048e1e9000001"  # made-up
-FAKE_KEY = "0123456789abcdef0123456789abcdef"  # made-up
-FAKE_MAC = "48:e1:e9:00:00:01"  # made-up
+from .garage_fakes import FAKE_KEY, FAKE_MAC, FAKE_UUID
 
 
 def fake_creds() -> MerossCloudCreds:

@@ -6,9 +6,10 @@ Rules every command follows (see ``docs/meross-garage.md``):
   sent. If the door is already where it was asked to go, nothing is sent.
 * Charge the command budget, then send the command once: over the LAN when the
   pre-check read worked there, else through the Meross cloud. The cloud is used
-  after a LAN attempt only when that attempt provably never reached the opener.
+  after a LAN attempt only when that attempt provably never left this machine.
+  A command that was never sent gets its budget charge back.
 * Success only when the door sensor reports the target state within
-  ``CONFIRM_TIMEOUT``. Otherwise ``UNCONFIRMED``. Nothing is ever resent.
+  ``CONFIRM_TIMEOUT`` of sending. Otherwise ``UNCONFIRMED``. Nothing is resent.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from subaru_mcp.garage import cloud as cloud_link
 from subaru_mcp.garage import local, protocol
 from subaru_mcp.garage.activity import (
     COMMAND,
+    DOOR_EVENTS_VERIFIED,
     DOOR_MOVED,
     MONITORING_STARTED,
     MONITORING_STOPPED,
@@ -37,7 +39,7 @@ from subaru_mcp.garage.activity import (
     local_iso,
 )
 from subaru_mcp.garage.cloud import CloudLink
-from subaru_mcp.garage.protocol import DoorState
+from subaru_mcp.garage.protocol import DoorState, MaybeSent, NotSent, Offline, Rejected, SendError
 from subaru_mcp.garage.settings import (
     DeviceRecord,
     GarageSettings,
@@ -51,15 +53,23 @@ _LOGGER = logging.getLogger(__name__)
 
 CONFIRM_TIMEOUT = 60.0
 POLL_INTERVAL = 2.0
+# After the LAN fails, reads go straight to the cloud for this long.
+LAN_RETRY_AFTER = 60.0
 # Seconds between cloud connection attempts after a failure, ending at the last.
 RETRY_DELAYS = (60, 120, 300, 600, 900)
 
 Target = Literal["open", "closed"]
+Path = Literal["local", "cloud"]
 
 GAP_NOTE = (
     "Door movements are only recorded while monitoring. Between a monitoring_stopped "
     "entry and the next monitoring_started, the door may have moved without being "
     "recorded; monitoring_started says whether the door changed during the gap."
+)
+UNVERIFIED_NOTE = (
+    " The opener has not yet been seen sending a door event, so even while "
+    "monitoring a movement is only recorded if something read the door afterwards. "
+    "Do not conclude the door did not move."
 )
 
 
@@ -67,7 +77,7 @@ GAP_NOTE = (
 class Reading:
     door: DoorState
     online: bool
-    source: Literal["local", "cloud"]
+    source: Path
     checked_at: float
     last_changed: datetime | None = None
 
@@ -83,13 +93,34 @@ class Reading:
         return result
 
 
+@dataclass
+class CommandAttempt:
+    """One ``garage_open`` or ``garage_close`` call, as the audit trail records it."""
+
+    tool: str
+    target: Target
+    pre_state: DoorState | None = None
+    sent: bool = False
+    path: Path | None = None
+    outcome: str = "internal_error"
+
+    def entry(self) -> dict:
+        return {
+            "tool": self.tool,
+            "pre_state": self.pre_state,
+            "sent": self.sent,
+            "path": self.path,
+            "outcome": self.outcome,
+        }
+
+
 class Garage:
     def __init__(
         self,
         settings: GarageSettings,
         load_credentials: Callable[[], MerossCredentials],
         *,
-        cloud_factory: Callable[[MerossCredentials, str], CloudLink] = CloudLink,
+        cloud_factory: Callable[[MerossCredentials], CloudLink] = CloudLink,
         local_client: local.LocalClient | None = None,
         activity: ActivityLog | None = None,
         budget: WakeBudget | None = None,
@@ -119,10 +150,12 @@ class Garage:
 
         self._device: DeviceRecord | None = None
         self._cloud: CloudLink | None = None
-        self._cloud_problem: str | None = None  # why the cloud is unavailable, for clients
+        self._cloud_problem: CarError | None = None  # why the cloud is unavailable
+        self._lan_retry_at = 0.0
         self._monitor_task: asyncio.Task | None = None
         self._resync_task: asyncio.Task | None = None
         self._watching = False
+        self._door_events_verified = False
         self._last_door: DoorState | None = None
 
     # --- lifecycle --------------------------------------------------------------------
@@ -152,6 +185,10 @@ class Garage:
         entries = self._activity.entries()
         doors = [e["door"] for e in entries if e.get("door") in ("open", "closed")]
         self._last_door = doors[-1] if doors else None
+        self._door_events_verified = any(
+            e.get("event") == DOOR_EVENTS_VERIFIED or e.get("door_events_verified") is True
+            for e in entries
+        )
         markers = [e for e in entries if e.get("event") in (MONITORING_STARTED, MONITORING_STOPPED)]
         if markers and markers[-1]["event"] == MONITORING_STARTED:
             self._activity.append(
@@ -167,16 +204,17 @@ class Garage:
             link = None
             try:
                 credentials = await asyncio.to_thread(self._load_credentials)
-                link = self._cloud_factory(credentials, self._settings.api_base_url)
+                link = self._cloud_factory(credentials)
                 record = await link.connect(self._on_push)
             except CarError as exc:
-                self._cloud_problem = f"Meross is not configured: {exc.message}"
+                self._cloud_problem = CarError(exc.code, f"Meross is not configured: {exc.message}")
                 _LOGGER.error("Garage: %s", exc.message)
                 return
             except cloud_link.LoginRejected as exc:
-                self._cloud_problem = (
+                self._cloud_problem = CarError(
+                    errors.AUTH_FAILURE,
                     "Meross refused the login, so the cloud is off until the server is "
-                    "restarted (retrying could lock the account)."
+                    "restarted (retrying could lock the account).",
                 )
                 _LOGGER.error("Garage: Meross login refused (%s). Not retrying.", exc)
                 await link.close()
@@ -185,7 +223,9 @@ class Garage:
                 detail = str(exc) if isinstance(exc, cloud_link.CloudError) else type(exc).__name__
                 delay = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
                 attempt += 1
-                self._cloud_problem = "The Meross cloud is not reachable right now."
+                self._cloud_problem = CarError(
+                    errors.SERVICE_UNAVAILABLE, "The Meross cloud is not reachable right now."
+                )
                 _LOGGER.warning(
                     "Garage: Meross connection failed (%s). Retry in %ss", detail, delay
                 )
@@ -210,6 +250,7 @@ class Garage:
             return
         if self._device is not None and record.lan_ip != self._device.lan_ip:
             _LOGGER.info("Garage: the opener's LAN address changed; using the new one")
+            self._lan_retry_at = 0.0
         self._device = record
         try:
             save_device_record(self._settings.device_path, record)
@@ -237,9 +278,14 @@ class Garage:
                 if snapshot.online is False:
                     self._stop_watching("opener offline")
                 else:
-                    self._observe(snapshot.door, "sync")
+                    self._observe(snapshot.door, "sync", start=True)
             elif namespace == protocol.GARAGE_DOOR_STATE and self._device is not None:
-                self._observe(protocol.parse_door_push(data, self._device.channel), "push")
+                door = protocol.parse_door_push(data, self._device.channel)
+                if door != "unknown" and not self._door_events_verified:
+                    self._door_events_verified = True
+                    self._activity.append(DOOR_EVENTS_VERIFIED)
+                    _LOGGER.info("Garage: the opener sends door events")
+                self._observe(door, "push", start=True)
         except Exception as exc:  # a bad push must not break the library's dispatcher
             _LOGGER.error("Garage: push not handled (%s)", type(exc).__name__)
 
@@ -252,23 +298,31 @@ class Garage:
                 return
             try:
                 snapshot = protocol.parse_system_all(await cloud.read())
-            except cloud_link.CloudError as exc:
+            except SendError as exc:
                 _LOGGER.info("Garage: resync failed (%s)", exc)
                 return
             self._learn_lan_ip(snapshot.lan_ip)
-            self._observe(snapshot.door, "sync")
+            self._observe(snapshot.door, "sync", start=True)
 
         if self._resync_task is None or self._resync_task.done():
             self._resync_task = asyncio.create_task(resync(), name="garage-resync")
 
-    def _observe(self, door: DoorState, via: str) -> None:
-        """Record a door state seen from Meross while connected."""
+    def _observe(self, door: DoorState, via: str, *, start: bool = False) -> None:
+        """Record a door state. Only Meross events (*start*) begin a monitoring window;
+        reads only add to a window that is already open."""
         if door == "unknown":
             return
         if not self._watching:
+            if not start:
+                return
             self._watching = True
             changed = None if self._last_door is None else self._last_door != door
-            self._activity.append(MONITORING_STARTED, door=door, changed_during_gap=changed)
+            self._activity.append(
+                MONITORING_STARTED,
+                door=door,
+                changed_during_gap=changed,
+                door_events_verified=self._door_events_verified,
+            )
             _LOGGER.info("Garage: monitoring started, door %s", door)
         elif door != self._last_door:
             self._activity.append(DOOR_MOVED, door=door, previous=self._last_door, via=via)
@@ -286,31 +340,36 @@ class Garage:
     async def _read(self) -> tuple[Reading, bool]:
         """Read the opener, LAN first. Returns the reading and whether the LAN worked."""
         device = self._device
-        if device is not None:
+        if device is not None and self._clock() >= self._lan_retry_at:
             try:
                 snapshot = protocol.parse_system_all(await self._local.read(device))
-            except local.LocalError as exc:
-                _LOGGER.info("Garage: LAN read failed (%s); trying the cloud", exc)
+            except SendError as exc:
+                self._lan_retry_at = self._clock() + LAN_RETRY_AFTER
+                _LOGGER.info("Garage: LAN read failed (%s); using the cloud", exc)
             else:
-                return Reading(
+                self._lan_retry_at = 0.0
+                reading = Reading(
                     snapshot.door, True, "local", self._clock(), snapshot.last_changed
-                ), True
+                )
+                self._observe(reading.door, "read")
+                return reading, True
         return await self._cloud_read(), False
 
     async def _cloud_read(self) -> Reading:
         cloud = self._cloud
         if cloud is None or not cloud.connected:
-            reason = self._cloud_problem or "Not connected to the Meross cloud yet."
-            if self._device is None:
-                reason += " Run `uv run subaru-mcp-garage-setup` to enable the LAN path."
-            raise CarError(
-                errors.SERVICE_UNAVAILABLE, f"The opener did not answer on the LAN. {reason}"
+            problem = self._cloud_problem or CarError(
+                errors.SERVICE_UNAVAILABLE, "Not connected to the Meross cloud yet."
             )
+            message = f"The opener did not answer on the LAN. {problem.message}"
+            if self._device is None:
+                message += " Run `uv run subaru-mcp-garage-setup` to enable the LAN path."
+            raise CarError(problem.code, message)
         try:
             payload = await cloud.read()
-        except cloud_link.Offline:
+        except Offline:
             return Reading("unknown", False, "cloud", self._clock())
-        except cloud_link.CloudError as exc:
+        except SendError as exc:
             _LOGGER.info("Garage: cloud read failed (%s)", exc)
             raise CarError(
                 errors.SERVICE_UNAVAILABLE,
@@ -318,7 +377,9 @@ class Garage:
             ) from None
         snapshot = protocol.parse_system_all(payload)
         self._learn_lan_ip(snapshot.lan_ip)
-        return Reading(snapshot.door, True, "cloud", self._clock(), snapshot.last_changed)
+        reading = Reading(snapshot.door, True, "cloud", self._clock(), snapshot.last_changed)
+        self._observe(reading.door, "read")
+        return reading
 
     async def status(self) -> dict:
         reading, _ = await self._read()
@@ -328,8 +389,9 @@ class Garage:
         return {
             "entries": self._activity.recent(limit),
             "monitoring_now": self._watching,
+            "door_events_verified": self._door_events_verified,
             "retention_days": round(self._settings.activity_retention.total_seconds() / 86400),
-            "note": GAP_NOTE,
+            "note": GAP_NOTE + ("" if self._door_events_verified else UNVERIFIED_NOTE),
         }
 
     # --- commands ---------------------------------------------------------------------
@@ -347,38 +409,35 @@ class Garage:
                 "Garage controls are disabled. Set MEROSS_ENABLE_CONTROLS=true to allow them.",
             )
         async with self._lock:  # one door command at a time
-            record: dict[str, object] = {"tool": tool, "pre_state": None, "sent": False}
+            attempt = CommandAttempt(tool, target)
             try:
-                result = await self._send_and_confirm(tool, target, record)
+                result = await self._send_and_confirm(attempt)
+                attempt.outcome = result["outcome"]
             except CarError as exc:
-                record["outcome"] = exc.code.lower()
+                attempt.outcome = exc.code.lower()
                 raise
-            except Exception:
-                record["outcome"] = "internal_error"
-                raise
-            else:
-                record["outcome"] = result["outcome"]
             finally:
-                self._activity.append(COMMAND, **record)
+                self._activity.append(COMMAND, **attempt.entry())
                 _LOGGER.info(
                     "Garage command %s: door was %s, sent %s via %s, %s",
                     tool,
-                    record["pre_state"],
-                    "yes" if record["sent"] else "no",
-                    record.get("path", "-"),
-                    record.get("outcome"),
+                    attempt.pre_state,
+                    "yes" if attempt.sent else "no",
+                    attempt.path or "-",
+                    attempt.outcome,
                 )
             result["command_budget"] = self._budget.summary()
             return result
 
-    async def _send_and_confirm(self, tool: str, target: Target, record: dict) -> dict:
+    async def _send_and_confirm(self, attempt: CommandAttempt) -> dict:
+        target = attempt.target
         try:
             reading, lan_works = await self._read()
         except CarError as exc:
             raise CarError(
                 exc.code, f"Could not read the door first, so nothing was sent. {exc.message}"
             ) from None
-        record["pre_state"] = reading.door
+        attempt.pre_state = reading.door
         if not reading.online:
             raise CarError(errors.DEVICE_OFFLINE, "The opener is offline. Nothing was sent.")
         if reading.door == "unknown":
@@ -388,7 +447,7 @@ class Garage:
             )
         if reading.door == target:
             return {
-                "command": tool,
+                "command": attempt.tool,
                 "door": target,
                 "already": True,
                 "sent": False,
@@ -396,9 +455,27 @@ class Garage:
                 "note": f"The door was already {target}. Nothing was sent.",
             }
 
-        self._budget.reserve()
-        acknowledged = await self._send_once(target == "open", lan_works, record)
-        door, confirmed_at = await self._watch_sensor(target)
+        charge = self._budget.reserve()
+        deadline = self._clock() + CONFIRM_TIMEOUT
+        try:
+            acknowledged = await self._send_once(attempt, lan_works)
+        except NotSent as exc:
+            self._budget.release(charge)
+            _LOGGER.warning("Garage: command not sent (%s)", exc)
+            raise CarError(
+                errors.SERVICE_UNAVAILABLE,
+                "The opener cannot be reached on the LAN or through the Meross cloud. "
+                "Nothing was sent.",
+            ) from None
+        except Rejected:
+            last = await self._door_now()
+            raise CarError(
+                errors.UNCONFIRMED,
+                "The opener answered the command with an error, so the door should not "
+                f"have moved (last reading: {last}). Check `garage_status`.",
+            ) from None
+
+        door, confirmed_at = await self._watch_sensor(target, deadline)
         if confirmed_at is None:
             hint = (
                 " It may have stopped or reversed for an obstruction." if target == "closed" else ""
@@ -410,12 +487,12 @@ class Garage:
                 "not be resent. Check `garage_status`.",
             )
         result = {
-            "command": tool,
+            "command": attempt.tool,
             "door": target,
             "confirmed": True,
             "confirmed_at": local_iso(confirmed_at),
             "outcome": "confirmed",
-            "path": record["path"],
+            "path": attempt.path,
         }
         if target == "open":
             result["note"] = "The sensor reports the door is no longer closed."
@@ -426,76 +503,74 @@ class Garage:
             )
         return result
 
-    async def _send_once(self, target_open: bool, lan_works: bool, record: dict) -> bool:
-        """Send the command once. Returns whether the opener acknowledged it."""
+    async def _send_once(self, attempt: CommandAttempt, lan_works: bool) -> bool:
+        """Send the command once. Returns whether the opener acknowledged it.
+
+        Raises ``NotSent`` only when no path delivered it, ``Rejected`` when the
+        opener answered with an error.
+        """
+        target_open = attempt.target == "open"
         device = self._device
         if lan_works and device is not None:
-            record["path"] = "local"
             try:
-                await self._local.set_door(device, target_open)
-            except local.NotReached as exc:
+                return await self._send_via(
+                    attempt, "local", lambda: self._local.set_door(device, target_open)
+                )
+            except NotSent as exc:
                 _LOGGER.warning("Garage: LAN command never left (%s); using the cloud", exc)
-            except local.Rejected:
-                record["sent"] = True
-                raise CarError(
-                    errors.UNCONFIRMED,
-                    "The opener answered the command with an error, so the door should not "
-                    "have moved. Check `garage_status`.",
-                ) from None
-            except local.LocalError as exc:
-                record["sent"] = True
-                _LOGGER.warning("Garage: LAN command not acknowledged (%s)", exc)
-                return False
-            else:
-                record["sent"] = True
-                return True
-        return await self._send_cloud(target_open, record)
-
-    async def _send_cloud(self, target_open: bool, record: dict) -> bool:
-        record["path"] = "cloud"
-        cloud, device = self._cloud, self._device
+        cloud = self._cloud
         if cloud is None or not cloud.connected or device is None:
-            raise CarError(
-                errors.SERVICE_UNAVAILABLE,
-                "The opener cannot be reached on the LAN or through the Meross cloud. "
-                "Nothing was sent.",
-            )
+            raise NotSent("no path to the opener")
+        return await self._send_via(
+            attempt, "cloud", lambda: cloud.set_door(device.channel, target_open)
+        )
+
+    async def _send_via(
+        self, attempt: CommandAttempt, path: Path, send: Callable[[], Awaitable[None]]
+    ) -> bool:
+        attempt.path = path
         try:
-            await cloud.set_door(device.channel, target_open)
-        except (cloud_link.NotSent, cloud_link.Offline) as exc:
-            _LOGGER.warning("Garage: cloud command not sent (%s)", exc)
-            raise CarError(
-                errors.SERVICE_UNAVAILABLE,
-                "The opener cannot be reached on the LAN or through the Meross cloud. "
-                "Nothing was sent.",
-            ) from None
-        except cloud_link.Rejected:
-            record["sent"] = True
-            raise CarError(
-                errors.UNCONFIRMED,
-                "The opener answered the command with an error, so the door should not "
-                "have moved. Check `garage_status`.",
-            ) from None
-        except cloud_link.CloudError as exc:
-            record["sent"] = True
-            _LOGGER.warning("Garage: cloud command not acknowledged (%s)", exc)
+            await send()
+        except NotSent:
+            attempt.path = None
+            raise
+        except Rejected:
+            attempt.sent = True
+            raise
+        except MaybeSent as exc:
+            attempt.sent = True
+            _LOGGER.warning("Garage: %s command not acknowledged (%s)", path, exc)
             return False
-        record["sent"] = True
+        attempt.sent = True
         return True
 
-    async def _watch_sensor(self, target: Target) -> tuple[DoorState | None, float | None]:
-        """Poll until the sensor reports *target*. Returns (last door, time confirmed)."""
-        deadline = self._clock() + CONFIRM_TIMEOUT
+    async def _door_now(self) -> DoorState:
+        try:
+            reading, _ = await self._read()
+        except CarError:
+            return "unknown"
+        return reading.door
+
+    async def _watch_sensor(
+        self, target: Target, deadline: float
+    ) -> tuple[DoorState | None, float | None]:
+        """Poll until the sensor reports *target* or *deadline* passes.
+
+        Returns (last door seen, time confirmed or None). Each read is cut off at
+        the deadline, so a slow LAN or cloud cannot stretch the wait.
+        """
         last: DoorState | None = None
-        while True:
-            await self._sleep(POLL_INTERVAL)
+        while (remaining := deadline - self._clock()) > 0:
+            await self._sleep(min(POLL_INTERVAL, remaining))
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                break
             try:
-                reading, _ = await self._read()
-            except CarError:
-                pass
-            else:
-                last = reading.door
-                if last == target:
-                    return last, reading.checked_at
-            if self._clock() >= deadline:
-                return last, None
+                async with asyncio.timeout(remaining):
+                    reading, _ = await self._read()
+            except CarError, TimeoutError:
+                continue
+            last = reading.door
+            if last == target:
+                return last, reading.checked_at
+        return last, None

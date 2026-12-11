@@ -61,13 +61,6 @@ def test_cooldown_has_a_floor(settings):
     assert garage.command_cooldown == timedelta(seconds=10)
 
 
-def test_api_url_must_be_https(settings):
-    with pytest.raises(CarError):
-        GarageSettings.from_env(
-            settings, {"MEROSS_ENABLE": "true", "MEROSS_API_BASE_URL": "http://example.com"}
-        )
-
-
 def test_credentials_resolve_1password_references(settings):
     vault = {
         "op://Automation/Meross/username": FAKE_EMAIL,
@@ -158,3 +151,15 @@ def test_a_torn_line_is_skipped(tmp_path):
     with (tmp_path / "a.jsonl").open("a") as handle:
         handle.write('{"t": 1, "event"')
     assert len(log.entries()) == 1
+
+
+def test_saving_the_record_registers_every_identifier_for_scrubbing(settings):
+    from subaru_mcp.redact import redact
+
+    from .garage_fakes import FAKE_IP, FAKE_MAC, FAKE_USER_ID
+
+    save_device_record(settings.state_dir / "meross_device.json", record())
+    line = f"from /app/{FAKE_USER_ID}-x via mqtt-us.example.com {FAKE_IP} {FAKE_MAC} {FAKE_UUID}"
+    scrubbed = redact(line)
+    for value in (FAKE_USER_ID, "mqtt-us.example.com", FAKE_IP, FAKE_MAC, FAKE_UUID):
+        assert value not in scrubbed

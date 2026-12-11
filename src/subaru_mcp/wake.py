@@ -72,8 +72,11 @@ class WakeBudget:
             candidates.append(wakes[-self._daily_cap] + _DAY)
         return max(candidates) if candidates else None
 
-    def reserve(self) -> None:
-        """Charge one wake to the budget, or raise ``WAKE_BUDGET`` if none is left."""
+    def reserve(self) -> float:
+        """Charge one wake to the budget, or raise ``WAKE_BUDGET`` if none is left.
+
+        Returns the charge's timestamp, for ``release``.
+        """
         if self._daily_cap <= 0:
             raise CarError(self._code, f"The {self._noun} daily cap is 0, so this is disabled.")
         wakes = self._load()
@@ -84,8 +87,17 @@ class WakeBudget:
                 f"The {self._noun} budget is spent, {self._reason}. "
                 f"Next {self._noun} allowed at {_local_iso(next_allowed)}.",
             )
-        wakes.append(self._clock())
+        stamp = self._clock()
+        wakes.append(stamp)
         write_private_file(self._path, json.dumps(wakes))
+        return stamp
+
+    def release(self, stamp: float) -> None:
+        """Undo a charge for a request that provably never left this machine."""
+        wakes = self._load()
+        if stamp in wakes:
+            wakes.remove(stamp)
+            write_private_file(self._path, json.dumps(wakes))
 
     def summary(self) -> dict:
         wakes = self._load()

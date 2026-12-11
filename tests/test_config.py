@@ -128,7 +128,7 @@ def test_op_gets_the_token_in_its_environment_not_argv(monkeypatch):
         return type("Done", (), {"returncode": 0, "stdout": "value", "stderr": ""})()
 
     monkeypatch.setattr(config.subprocess, "run", fake_run)
-    assert config._op_read("op://Automation/MySubaru/pin", FAKE_OP_TOKEN) == "value"
+    assert config.op_read("op://Automation/MySubaru/pin", FAKE_OP_TOKEN) == "value"
     assert seen["argv"] == ["op", "read", "--no-newline", "op://Automation/MySubaru/pin"]
     assert seen["env"]["OP_SERVICE_ACCOUNT_TOKEN"] == FAKE_OP_TOKEN
     assert FAKE_OP_TOKEN not in " ".join(seen["argv"])

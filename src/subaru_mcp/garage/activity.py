@@ -7,7 +7,9 @@ key or account detail.
 Movements are only seen while the server is connected to Meross and the opener
 is online. ``monitoring_started`` and ``monitoring_stopped`` entries bracket
 those windows, so a reader can tell "the door did not move" from "nobody was
-watching".
+watching". Inside a window, a movement is only certain to be seen once the
+opener has been shown to push door events (``door_events_verified``); until then
+movements are caught only when something reads the door.
 """
 
 from __future__ import annotations
@@ -27,8 +29,12 @@ _LOGGER = logging.getLogger(__name__)
 MONITORING_STARTED = "monitoring_started"
 MONITORING_STOPPED = "monitoring_stopped"
 DOOR_MOVED = "door_moved"
-DOOR_AFTER_GAP = "door_after_gap"
+DOOR_EVENTS_VERIFIED = "door_events_verified"
 COMMAND = "command"
+
+
+def _line(entry: dict) -> str:
+    return json.dumps(entry, separators=(",", ":")) + "\n"
 
 
 def local_iso(timestamp: float) -> str:
@@ -44,8 +50,7 @@ class ActivityLog:
         self._clock = clock
 
     def append(self, event: str, **fields: object) -> None:
-        entry = {"t": round(self._clock(), 3), "event": event, **fields}
-        line = json.dumps(entry, separators=(",", ":")) + "\n"
+        line = _line({"t": round(self._clock(), 3), "event": event, **fields})
         try:
             ensure_private_dir(self._path.parent)
             descriptor = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -75,9 +80,7 @@ class ActivityLog:
         entries = self.entries()
         kept = [entry for entry in entries if entry["t"] >= cutoff]
         if len(kept) != len(entries):
-            write_private_file(
-                self._path, "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in kept)
-            )
+            write_private_file(self._path, "".join(_line(entry) for entry in kept))
 
     def recent(self, limit: int) -> list[dict]:
         """Up to *limit* entries in the retention period, newest first, times localized."""

@@ -33,11 +33,14 @@ from meross_iot.model.http.exception import (
 )
 
 from subaru_mcp.garage import protocol
+from subaru_mcp.garage.protocol import MaybeSent, NotSent, Offline, Rejected
 from subaru_mcp.garage.settings import DeviceRecord, MerossCredentials
 from subaru_mcp.redact import register_secret
 
 _LOGGER = logging.getLogger(__name__)
 
+# The library follows Meross's redirect if the account lives in another region.
+API_BASE_URL = "https://iotx-us.meross.com"
 CONNECT_TIMEOUT = 20.0
 REQUEST_TIMEOUT = 10.0
 LOGIN_TIMEOUT = 30.0
@@ -47,33 +50,16 @@ PushHandler = Callable[[str, dict], Awaitable[None]]
 
 
 class CloudError(Exception):
-    """The cloud path failed. The message is a fixed description, never API text."""
+    """Connecting to Meross failed. The message is a fixed description, never API text."""
 
 
 class LoginRejected(CloudError):
     """Meross refused the login. Retrying could lock the account."""
 
 
-class NotSent(CloudError):
-    """Nothing was published to the opener."""
-
-
-class MaybeSent(CloudError):
-    """The request was published; whether the opener acted is unknown."""
-
-
-class Rejected(CloudError):
-    """The opener answered with an error."""
-
-
-class Offline(CloudError):
-    """Meross reports the opener as not connected."""
-
-
 class CloudLink:
-    def __init__(self, credentials: MerossCredentials, api_base_url: str) -> None:
+    def __init__(self, credentials: MerossCredentials) -> None:
         self._credentials = credentials
-        self._api_base_url = api_base_url
         self._http: MerossHttpClient | None = None
         self._manager: MerossManager | None = None
         self._device: BaseDevice | None = None
@@ -81,10 +67,6 @@ class CloudLink:
     @property
     def connected(self) -> bool:
         return self._device is not None
-
-    @property
-    def app_id(self) -> str | None:
-        return getattr(self._manager, "_app_id", None)
 
     async def connect(self, on_push: PushHandler) -> DeviceRecord:
         """Log in, find the one opener, subscribe to its pushes and read it once.
@@ -94,7 +76,7 @@ class CloudLink:
         try:
             async with asyncio.timeout(LOGIN_TIMEOUT):
                 creds = await MerossHttpClient.async_login(
-                    api_base_url=self._api_base_url,
+                    api_base_url=API_BASE_URL,
                     email=self._credentials.email,
                     password=self._credentials.password,
                     creds_env_var_name=None,
@@ -104,8 +86,8 @@ class CloudLink:
             raise LoginRejected(type(exc).__name__) from None
         except Exception as exc:
             raise CloudError(f"login failed ({type(exc).__name__})") from None
-        register_secret(creds.token)
-        register_secret(creds.key)
+        for value in (creds.token, creds.key, str(creds.user_id)):
+            register_secret(value)
 
         self._http = MerossHttpClient(cloud_credentials=creds)
         self._manager = MerossManager(http_client=self._http, auto_discovery_on_connection=True)
@@ -123,6 +105,7 @@ class CloudLink:
             raise CloudError(f"expected one garage opener on the account, found {len(openers)}")
         device = openers[0]
         register_secret(device.uuid)
+        register_secret(device.mqtt_host)
 
         async def forward(namespace: Namespace, data: dict, device_internal_id: str) -> None:
             await on_push(namespace.value, data)
@@ -130,7 +113,10 @@ class CloudLink:
         device.register_push_notification_handler_coroutine(forward)
         self._device = device
 
-        payload = await self.read()
+        try:
+            payload = await self.read()
+        except protocol.SendError as exc:
+            raise CloudError(f"could not read the opener ({exc})") from None
         # Updates the library's view of the device and hands the reading to on_push.
         await device.async_handle_update(namespace=Namespace.SYSTEM_ALL, data=payload)
         snapshot = protocol.parse_system_all(payload)
@@ -151,12 +137,8 @@ class CloudLink:
             firmware_version=str(device.firmware_version),
         )
 
-    @property
-    def online(self) -> bool:
-        return self._device is not None and self._device.online_status == OnlineStatus.ONLINE
-
     async def read(self) -> dict:
-        """``GET Appliance.System.All`` over MQTT."""
+        """``GET Appliance.System.All`` over MQTT. Failures raise ``protocol.SendError``."""
         return await self._request("GET", Namespace.SYSTEM_ALL, {})
 
     async def set_door(self, channel: int, target_open: bool) -> None:

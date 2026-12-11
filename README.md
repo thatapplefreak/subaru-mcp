@@ -263,7 +263,7 @@ cloud second. The full requirements are in
 | Tool | Notes |
 |---|---|
 | `garage_status` | Live: `door` (`closed`, `open` meaning "not closed", or `unknown`), `online`, `checked_at`, `last_changed` when reported, and `source` (`local` or `cloud`). |
-| `garage_activity` | Commands sent through this server, door movements seen from any source, and when monitoring started and stopped. Kept 90 days. |
+| `garage_activity` | Commands sent through this server, door movements seen from any source, and when monitoring started and stopped. Says whether the opener has been seen pushing door events. Kept 90 days. |
 | `garage_open`, `garage_close` | Check the door first and send nothing if it is already there. Send once, then wait up to a minute for the sensor. `[UNCONFIRMED]` otherwise, never resent. |
 
 - A command falls back from the LAN to the cloud only when the LAN request

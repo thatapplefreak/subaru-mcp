@@ -1,10 +1,10 @@
 """Signed HTTP to the opener on the LAN.
 
 The one distinction that matters is whether a request could have reached the
-opener. ``NotReached`` means it provably did not: the connection was never
+opener. ``NotSent`` means it provably did not: the connection was never
 established, so the request was never written. Anything that fails after that
-is ``MaybeReached``. A command that fails that way may already be moving the
-door, and the caller must not send it again by any path.
+is ``MaybeSent``. A command that fails that way may already be moving the door,
+and the caller must not send it again by any path.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import logging
 import aiohttp
 
 from subaru_mcp.garage import protocol
+from subaru_mcp.garage.protocol import MaybeSent, NotSent, Rejected
 from subaru_mcp.garage.settings import DeviceRecord
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,29 +24,13 @@ CONNECT_TIMEOUT = 3.0
 READ_TIMEOUT = 8.0
 
 
-class LocalError(Exception):
-    """The local path failed. The message is a fixed description, never device data."""
-
-
-class NotReached(LocalError):
-    """The request never left this machine."""
-
-
-class MaybeReached(LocalError):
-    """The request was sent; whether the opener acted is unknown."""
-
-
-class Rejected(LocalError):
-    """The opener answered, verifiably, with an error."""
-
-
 class LocalClient:
     def __init__(self, app_id: str, session_factory=aiohttp.ClientSession) -> None:
         self._app_id = app_id
         self._session_factory = session_factory
 
     async def read(self, device: DeviceRecord) -> dict:
-        """``GET Appliance.System.All``. Any failure raises a ``LocalError``."""
+        """``GET Appliance.System.All``. Any failure raises a ``protocol.SendError``."""
         return await self._request(device, "GET", protocol.SYSTEM_ALL, {})
 
     async def set_door(self, device: DeviceRecord, target_open: bool) -> None:
@@ -55,9 +40,9 @@ class LocalClient:
 
     async def _request(self, device: DeviceRecord, method: str, namespace: str, payload: dict):
         if not device.lan_ip:
-            raise NotReached("no LAN address known")
+            raise NotSent("no LAN address known")
         if device.encrypted and not device.mac:
-            raise NotReached("encryption needs the MAC address, which is not known")
+            raise NotSent("encryption needs the MAC address, which is not known")
         body, message_id = protocol.build_message(
             method,
             namespace,
@@ -89,21 +74,21 @@ class LocalClient:
                         headers={"Content-Type": "application/json"},
                     )
                 except aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError:
-                    raise NotReached("could not connect") from None
+                    raise NotSent("could not connect") from None
                 except aiohttp.ClientError, TimeoutError:
-                    raise MaybeReached("no reply after sending") from None
+                    raise MaybeSent("no reply after sending") from None
                 async with response:
                     try:
                         raw = await response.read()
                     except aiohttp.ClientError, TimeoutError:
-                        raise MaybeReached("reply cut off") from None
+                        raise MaybeSent("reply cut off") from None
                     if response.status != 200:
-                        raise MaybeReached(f"HTTP {response.status}")
-        except LocalError:
+                        raise MaybeSent(f"HTTP {response.status}")
+        except protocol.SendError:
             raise
         except Exception as exc:  # anything unexpected after the request may have gone out
             _LOGGER.warning("Garage local request: unexpected %s", type(exc).__name__)
-            raise MaybeReached("unexpected failure") from None
+            raise MaybeSent("unexpected failure") from None
 
         try:
             if cipher_key is not None:
@@ -115,14 +100,14 @@ class LocalClient:
                 message_id=message_id,
             )
         except protocol.BadReply as exc:
-            raise MaybeReached(f"unverifiable reply ({exc})") from None
+            raise MaybeSent(f"unverifiable reply ({exc})") from None
         except ValueError, UnicodeDecodeError:
-            raise MaybeReached("unreadable reply") from None
+            raise MaybeSent("unreadable reply") from None
 
         reply_method = message["header"].get("method")
         if reply_method == "ERROR":
             raise Rejected("the opener answered with an error")
         if reply_method != f"{method}ACK":
-            raise MaybeReached("unexpected reply type")
+            raise MaybeSent("unexpected reply type")
         result = message.get("payload")
         return result if isinstance(result, dict) else {}

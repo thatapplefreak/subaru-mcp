@@ -12,10 +12,10 @@ from pathlib import Path
 from subaru_mcp import errors
 from subaru_mcp.config import (
     Settings,
-    _flag,
-    _int_setting,
-    _op_read,
-    _resolve_secrets,
+    flag,
+    int_setting,
+    op_read,
+    resolve_secrets,
     write_private_file,
 )
 from subaru_mcp.errors import CarError
@@ -25,7 +25,6 @@ ENV_EMAIL = "MEROSS_EMAIL"
 ENV_PASSWORD = "MEROSS_PASSWORD"  # noqa: S105 (variable name, not a secret)
 SECRET_KEYS = (ENV_EMAIL, ENV_PASSWORD)
 
-DEFAULT_API_BASE_URL = "https://iotx-us.meross.com"
 DEFAULT_COMMAND_COOLDOWN = timedelta(seconds=20)
 MIN_COMMAND_COOLDOWN_SECONDS = 10
 DEFAULT_COMMAND_DAILY_CAP = 30
@@ -39,7 +38,6 @@ class GarageSettings:
     command_cooldown: timedelta = DEFAULT_COMMAND_COOLDOWN
     command_daily_cap: int = DEFAULT_COMMAND_DAILY_CAP
     activity_retention: timedelta = timedelta(days=DEFAULT_ACTIVITY_RETENTION_DAYS)
-    api_base_url: str = DEFAULT_API_BASE_URL
 
     @classmethod
     def from_env(
@@ -47,31 +45,27 @@ class GarageSettings:
     ) -> GarageSettings | None:
         """The garage settings, or None when ``MEROSS_ENABLE`` is not "true"."""
         env = os.environ if env is None else env
-        if not _flag(env, "MEROSS_ENABLE"):
+        if not flag(env, "MEROSS_ENABLE"):
             return None
-        api_base_url = (env.get("MEROSS_API_BASE_URL") or DEFAULT_API_BASE_URL).strip().rstrip("/")
-        if not api_base_url.startswith("https://"):
-            raise CarError(errors.AUTH_NOT_CONFIGURED, "MEROSS_API_BASE_URL must be https.")
         return cls(
             state_dir=base.state_dir,
-            enable_controls=_flag(env, "MEROSS_ENABLE_CONTROLS"),
+            enable_controls=flag(env, "MEROSS_ENABLE_CONTROLS"),
             command_cooldown=timedelta(
-                seconds=_int_setting(
+                seconds=int_setting(
                     env,
                     "MEROSS_COMMAND_COOLDOWN_SECONDS",
                     int(DEFAULT_COMMAND_COOLDOWN.total_seconds()),
                     MIN_COMMAND_COOLDOWN_SECONDS,
                 )
             ),
-            command_daily_cap=_int_setting(
+            command_daily_cap=int_setting(
                 env, "MEROSS_COMMAND_DAILY_CAP", DEFAULT_COMMAND_DAILY_CAP, 0
             ),
             activity_retention=timedelta(
-                days=_int_setting(
+                days=int_setting(
                     env, "MEROSS_ACTIVITY_RETENTION_DAYS", DEFAULT_ACTIVITY_RETENTION_DAYS, 1
                 )
             ),
-            api_base_url=api_base_url,
         )
 
     @property
@@ -99,10 +93,10 @@ class MerossCredentials:
 def load_meross_credentials(
     settings: Settings,
     env: Mapping[str, str] | None = None,
-    op_reader: Callable[[str, str | None], str] = _op_read,
+    op_reader: Callable[[str, str | None], str] = op_read,
 ) -> MerossCredentials:
     """Meross login from the environment or the private env file, like MySubaru's."""
-    resolved = _resolve_secrets(settings, SECRET_KEYS, SECRET_KEYS, env, op_reader)
+    resolved = resolve_secrets(settings, SECRET_KEYS, SECRET_KEYS, env, op_reader)
     register_secret(resolved[ENV_EMAIL])
     register_secret(resolved[ENV_PASSWORD])
     return MerossCredentials(resolved[ENV_EMAIL], resolved[ENV_PASSWORD])
@@ -115,8 +109,9 @@ def load_meross_credentials(
 class DeviceRecord:
     """What local control needs, learned from the cloud and cached at mode 0600.
 
-    ``key`` is the account's signing key; ``uuid``, ``mac`` and ``lan_ip`` identify
-    the opener. None of these may reach a tool result or a log line.
+    ``key`` is the account's signing key and ``user_id`` its account number;
+    ``uuid``, ``mac``, ``lan_ip`` and ``mqtt_host`` identify the opener and its
+    broker. None of these may reach a tool result or a log line.
     """
 
     uuid: str = field(repr=False)
@@ -136,7 +131,7 @@ class DeviceRecord:
         return f"DeviceRecord({self.model}, HW {self.hardware_version}, ***)"
 
     def register_secrets(self) -> None:
-        for value in (self.uuid, self.key, self.mac, self.lan_ip):
+        for value in (self.uuid, self.key, self.user_id, self.mac, self.lan_ip, self.mqtt_host):
             register_secret(value)
 
 

@@ -53,7 +53,7 @@ DEFAULT_COMMAND_COOLDOWN = timedelta(seconds=30)
 DEFAULT_COMMAND_DAILY_CAP = 20
 
 
-def _flag(env: Mapping[str, str], name: str) -> bool:
+def flag(env: Mapping[str, str], name: str) -> bool:
     """Only the literal word "true" turns a flag on."""
     return env.get(name, "").strip().lower() == "true"
 
@@ -63,7 +63,7 @@ def _xdg(env: Mapping[str, str], variable: str, fallback: str) -> Path:
     return (Path(base) if base else Path.home() / fallback) / APP_NAME
 
 
-def _int_setting(env: Mapping[str, str], name: str, default: int, minimum: int) -> int:
+def int_setting(env: Mapping[str, str], name: str, default: int, minimum: int) -> int:
     raw = env.get(name)
     if raw is None or raw.strip() == "":
         return default
@@ -96,7 +96,7 @@ class Settings:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         env = os.environ if env is None else env
-        cooldown_minutes = _int_setting(
+        cooldown_minutes = int_setting(
             env,
             "SUBARU_WAKE_COOLDOWN_MINUTES",
             int(DEFAULT_WAKE_COOLDOWN.total_seconds() // 60),
@@ -108,27 +108,26 @@ class Settings:
             country=env.get("SUBARU_COUNTRY", "USA").upper(),
             device_name=env.get("SUBARU_DEVICE_NAME", APP_NAME),
             wake_cooldown=timedelta(minutes=cooldown_minutes),
-            wake_daily_cap=_int_setting(env, "SUBARU_WAKE_DAILY_CAP", DEFAULT_WAKE_DAILY_CAP, 0),
-            enable_controls=_flag(env, "SUBARU_ENABLE_CONTROLS"),
+            wake_daily_cap=int_setting(env, "SUBARU_WAKE_DAILY_CAP", DEFAULT_WAKE_DAILY_CAP, 0),
+            enable_controls=flag(env, "SUBARU_ENABLE_CONTROLS"),
             # Unlock needs both flags: it is the one control that reduces security.
-            enable_unlock=_flag(env, "SUBARU_ENABLE_CONTROLS")
-            and _flag(env, "SUBARU_ENABLE_UNLOCK"),
+            enable_unlock=flag(env, "SUBARU_ENABLE_CONTROLS") and flag(env, "SUBARU_ENABLE_UNLOCK"),
             command_cooldown=timedelta(
-                seconds=_int_setting(
+                seconds=int_setting(
                     env,
                     "SUBARU_COMMAND_COOLDOWN_SECONDS",
                     int(DEFAULT_COMMAND_COOLDOWN.total_seconds()),
                     10,
                 )
             ),
-            command_daily_cap=_int_setting(
+            command_daily_cap=int_setting(
                 env, "SUBARU_COMMAND_DAILY_CAP", DEFAULT_COMMAND_DAILY_CAP, 0
             ),
             base_url=(env.get("SUBARU_MCP_BASE_URL") or "").strip().rstrip("/") or None,
-            http_port=_int_setting(env, "SUBARU_MCP_PORT", DEFAULT_HTTP_PORT, 1024),
+            http_port=int_setting(env, "SUBARU_MCP_PORT", DEFAULT_HTTP_PORT, 1024),
             github_login=(env.get("SUBARU_MCP_GITHUB_LOGIN") or "").strip() or None,
-            github_user_id=_int_setting(env, "SUBARU_MCP_GITHUB_USER_ID", 0, 0) or None,
-            allow_grokbot=_flag(env, "SUBARU_MCP_ALLOW_GROKBOT"),
+            github_user_id=int_setting(env, "SUBARU_MCP_GITHUB_USER_ID", 0, 0) or None,
+            allow_grokbot=flag(env, "SUBARU_MCP_ALLOW_GROKBOT"),
             extra_redirect_uris=tuple(
                 item.strip()
                 for item in env.get("SUBARU_MCP_EXTRA_REDIRECT_URIS", "").split(",")
@@ -214,7 +213,7 @@ def read_env_file(path: Path) -> dict[str, str]:
     return values
 
 
-def _op_read(reference: str, token: str | None = None) -> str:
+def op_read(reference: str, token: str | None = None) -> str:
     """Resolve a 1Password secret reference. The reference itself is not secret.
 
     A service account *token* goes to ``op`` in its environment, never in argv.
@@ -247,7 +246,7 @@ def _op_read(reference: str, token: str | None = None) -> str:
     return result.stdout
 
 
-def _resolve_secrets(
+def resolve_secrets(
     settings: Settings,
     keys: tuple[str, ...],
     required: tuple[str, ...],
@@ -302,9 +301,9 @@ def _resolve_secrets(
 def load_credentials(
     settings: Settings,
     env: Mapping[str, str] | None = None,
-    op_reader: Callable[[str, str | None], str] = _op_read,
+    op_reader: Callable[[str, str | None], str] = op_read,
 ) -> Credentials:
-    resolved = _resolve_secrets(settings, SECRET_KEYS, (ENV_USERNAME, ENV_PASSWORD), env, op_reader)
+    resolved = resolve_secrets(settings, SECRET_KEYS, (ENV_USERNAME, ENV_PASSWORD), env, op_reader)
     pin = resolved.get(ENV_PIN)
     if pin is not None and not (pin.isdecimal() and len(pin) == 4):
         raise CarError(errors.AUTH_NOT_CONFIGURED, f"{ENV_PIN} must be exactly 4 digits.")
@@ -328,9 +327,9 @@ class OAuthSecrets:
 def load_oauth_secrets(
     settings: Settings,
     env: Mapping[str, str] | None = None,
-    op_reader: Callable[[str, str | None], str] = _op_read,
+    op_reader: Callable[[str, str | None], str] = op_read,
 ) -> OAuthSecrets:
-    resolved = _resolve_secrets(settings, OAUTH_KEYS, OAUTH_KEYS, env, op_reader)
+    resolved = resolve_secrets(settings, OAUTH_KEYS, OAUTH_KEYS, env, op_reader)
     register_secret(resolved[ENV_GITHUB_CLIENT_SECRET])
     return OAuthSecrets(resolved[ENV_GITHUB_CLIENT_ID], resolved[ENV_GITHUB_CLIENT_SECRET])
 

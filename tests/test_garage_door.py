@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import timedelta
 
 import pytest
@@ -15,9 +16,10 @@ import pytest
 from subaru_mcp import errors
 from subaru_mcp.errors import CarError
 from subaru_mcp.garage import cloud as cloud_link
-from subaru_mcp.garage import local
+from subaru_mcp.garage import door as door_module
 from subaru_mcp.garage.activity import ActivityLog
 from subaru_mcp.garage.door import CONFIRM_TIMEOUT, RETRY_DELAYS, Garage
+from subaru_mcp.garage.protocol import MaybeSent, NotSent, Offline, Rejected
 from subaru_mcp.garage.settings import (
     GarageSettings,
     MerossCredentials,
@@ -66,7 +68,7 @@ class FakeLocal:
 
     async def set_door(self, device, target_open):
         error = self.world.local_set_error
-        if isinstance(error, local.NotReached):
+        if isinstance(error, NotSent):
             raise error
         self.world.sends.append(("local", target_open))
         if error is None or self.world.move_on_ambiguous:
@@ -97,14 +99,14 @@ class FakeCloud:
 
     async def read(self):
         if not self.world.online:
-            raise cloud_link.Offline("offline")
+            raise Offline("offline")
         if self.world.cloud_read_error:
             raise self.world.cloud_read_error
         return system_all(self.world.door, ip=self.world.ip)
 
     async def set_door(self, channel, target_open):
         error = self.world.cloud_set_error
-        if isinstance(error, (cloud_link.NotSent, cloud_link.Offline)):
+        if isinstance(error, (NotSent, Offline)):
             raise error
         self.world.sends.append(("cloud", target_open))
         if error is None or self.world.move_on_ambiguous:
@@ -145,7 +147,7 @@ def make_garage(settings, world, clock, fake_cloud, **kwargs) -> Garage:
     return Garage(
         settings,
         credentials,
-        cloud_factory=lambda creds, url: fake_cloud,
+        cloud_factory=lambda creds: fake_cloud,
         local_client=FakeLocal(world),
         clock=clock,
         sleep=clock.sleep,
@@ -188,29 +190,29 @@ async def test_status_reads_the_lan_first(garage, world):
 
 
 async def test_status_falls_back_to_the_cloud_on_any_lan_failure(garage, world):
-    world.local_read_error = local.MaybeReached("no reply")
+    world.local_read_error = MaybeSent("no reply")
     result = await garage.status()
     assert result["source"] == "cloud"
     assert result["door"] == "closed"
 
 
 async def test_status_with_neither_path_is_service_unavailable(garage, world):
-    world.local_read_error = local.NotReached("refused")
-    world.cloud_read_error = cloud_link.MaybeSent("no ack")
+    world.local_read_error = NotSent("refused")
+    world.cloud_read_error = MaybeSent("no ack")
     with pytest.raises(CarError) as caught:
         await garage.status()
     assert caught.value.code == errors.SERVICE_UNAVAILABLE
 
 
 async def test_status_reports_an_offline_opener(garage, world):
-    world.local_read_error = local.NotReached("refused")
+    world.local_read_error = NotSent("refused")
     world.online = False
     result = await garage.status()
     assert result == {**result, "door": "unknown", "online": False, "source": "cloud"}
 
 
 async def test_a_new_lan_address_from_the_cloud_is_cached(garage, world, settings):
-    world.local_read_error = local.NotReached("refused")
+    world.local_read_error = NotSent("refused")
     world.ip = "10.20.30.99"
     await garage.status()
     assert load_device_record(settings.device_path).lan_ip == "10.20.30.99"
@@ -258,16 +260,14 @@ async def test_a_door_already_there_gets_no_command_and_no_budget(garage, world,
 
 async def test_lan_never_reached_falls_back_to_the_cloud_once(garage, world):
     world.door = "open"
-    world.local_set_error = local.NotReached("refused")
+    world.local_set_error = NotSent("refused")
     result = await garage.close()
     assert world.sends == [("cloud", False)]
     assert result["path"] == "cloud"
     assert result["confirmed"] is True
 
 
-@pytest.mark.parametrize(
-    "error", [local.MaybeReached("no reply"), local.MaybeReached("unverifiable reply")]
-)
+@pytest.mark.parametrize("error", [MaybeSent("no reply"), MaybeSent("unverifiable reply")])
 async def test_lan_maybe_reached_is_never_resent_by_any_path(garage, world, clock, error):
     world.door = "open"
     world.local_set_error = error
@@ -281,7 +281,7 @@ async def test_lan_maybe_reached_is_never_resent_by_any_path(garage, world, cloc
 
 async def test_lost_acknowledgement_but_sensor_confirms(garage, world):
     world.door = "open"
-    world.local_set_error = local.MaybeReached("no reply")
+    world.local_set_error = MaybeSent("no reply")
     world.move_on_ambiguous = True
     result = await garage.close()
     assert result["confirmed"] is True
@@ -291,7 +291,7 @@ async def test_lost_acknowledgement_but_sensor_confirms(garage, world):
 
 async def test_lan_unusable_at_the_pre_check_sends_through_the_cloud(garage, world):
     world.door = "open"
-    world.local_read_error = local.MaybeReached("unverifiable reply")
+    world.local_read_error = MaybeSent("unverifiable reply")
     result = await garage.close()
     assert world.sends == [("cloud", False)]
     assert result["path"] == "cloud"
@@ -299,8 +299,8 @@ async def test_lan_unusable_at_the_pre_check_sends_through_the_cloud(garage, wor
 
 async def test_cloud_not_sent_says_nothing_was_sent(garage, world):
     world.door = "open"
-    world.local_read_error = local.NotReached("refused")
-    world.cloud_set_error = cloud_link.NotSent("broker down")
+    world.local_read_error = NotSent("refused")
+    world.cloud_set_error = NotSent("broker down")
     with pytest.raises(CarError) as caught:
         await garage.close()
     assert caught.value.code == errors.SERVICE_UNAVAILABLE
@@ -310,8 +310,8 @@ async def test_cloud_not_sent_says_nothing_was_sent(garage, world):
 
 async def test_cloud_maybe_sent_is_not_resent(garage, world):
     world.door = "open"
-    world.local_read_error = local.NotReached("refused")
-    world.cloud_set_error = cloud_link.MaybeSent("no ack")
+    world.local_read_error = NotSent("refused")
+    world.cloud_set_error = MaybeSent("no ack")
     with pytest.raises(CarError) as caught:
         await garage.close()
     assert caught.value.code == errors.UNCONFIRMED
@@ -320,7 +320,7 @@ async def test_cloud_maybe_sent_is_not_resent(garage, world):
 
 @pytest.mark.parametrize(
     ("local_error", "cloud_error"),
-    [(local.Rejected("error"), None), (local.NotReached("x"), cloud_link.Rejected("error"))],
+    [(Rejected("error"), None), (NotSent("x"), Rejected("error"))],
 )
 async def test_an_error_reply_is_unconfirmed_without_waiting(
     garage, world, clock, local_error, cloud_error
@@ -350,7 +350,7 @@ async def test_a_door_that_never_arrives_is_unconfirmed(garage, world, settings)
 
 
 async def test_an_offline_opener_gets_nothing(garage, world, settings):
-    world.local_read_error = local.NotReached("refused")
+    world.local_read_error = NotSent("refused")
     world.online = False
     with pytest.raises(CarError) as caught:
         await garage.open()
@@ -360,8 +360,8 @@ async def test_an_offline_opener_gets_nothing(garage, world, settings):
 
 
 async def test_an_unreadable_door_gets_nothing(garage, world):
-    world.local_read_error = local.NotReached("refused")
-    world.cloud_read_error = cloud_link.MaybeSent("no ack")
+    world.local_read_error = NotSent("refused")
+    world.cloud_read_error = MaybeSent("no ack")
     with pytest.raises(CarError) as caught:
         await garage.open()
     assert caught.value.code == errors.SERVICE_UNAVAILABLE
@@ -432,6 +432,7 @@ async def test_pushes_record_movements_and_gaps(garage, fake_cloud, settings):
     events = [(e["event"], e.get("door"), e.get("reason")) for e in activity_entries(settings)]
     assert events == [
         ("monitoring_started", "closed", None),
+        ("door_events_verified", None, None),
         ("door_moved", "open", None),
         ("monitoring_stopped", None, "Meross connection lost"),
         ("monitoring_started", "closed", None),
@@ -502,7 +503,7 @@ async def test_cloud_failures_are_retried_with_backoff(settings, world, clock):
     garage = Garage(
         settings,
         credentials,
-        cloud_factory=lambda creds, url: FlakyCloud(),
+        cloud_factory=lambda creds: FlakyCloud(),
         local_client=FakeLocal(world),
         clock=clock,
         sleep=clock.sleep,
@@ -518,7 +519,7 @@ async def test_a_refused_login_is_not_retried(settings, world, clock, fake_cloud
     fake_cloud.connect_error = cloud_link.LoginRejected("BadLoginException")
     garage = await started(make_garage(settings, world, clock, fake_cloud))
     assert clock.sleeps == []
-    world.local_read_error = local.NotReached("refused")
+    world.local_read_error = NotSent("refused")
     with pytest.raises(CarError) as caught:
         await garage.status()
     assert "refused the login" in caught.value.message
@@ -544,7 +545,7 @@ async def test_missing_credentials_disable_the_cloud_with_a_reason(settings, wor
     garage = Garage(
         settings,
         no_credentials,
-        cloud_factory=lambda creds, url: pytest.fail("no cloud without credentials"),
+        cloud_factory=lambda creds: pytest.fail("no cloud without credentials"),
         local_client=FakeLocal(world),
         clock=clock,
         sleep=clock.sleep,
@@ -565,7 +566,7 @@ async def test_no_identifier_reaches_results_or_the_activity_log(
 ):
     world.door = "open"
     results = [await garage.status(), await garage.close(), garage.activity(50)]
-    world.local_set_error = local.MaybeReached("x")
+    world.local_set_error = MaybeSent("x")
     clock.now += 60  # past the cooldown
     with pytest.raises(CarError) as caught:
         await garage.open()
@@ -584,9 +585,125 @@ async def test_the_activity_log_is_private(garage, settings):
 async def test_no_identifier_reaches_the_log(garage, world, clock, caplog):
     caplog.set_level("DEBUG")
     world.door = "open"
-    world.local_set_error = local.NotReached("refused")
+    world.local_set_error = NotSent("refused")
     await garage.close()
-    world.local_read_error = local.MaybeReached("unverifiable reply")
+    world.local_read_error = MaybeSent("unverifiable reply")
     await garage.status()
     for value in SENSITIVE:
         assert value not in caplog.text
+
+
+# --- review fixes ----------------------------------------------------------------------
+
+
+async def test_a_command_never_sent_gets_its_budget_back(garage, world, clock):
+    world.door = "open"
+    world.local_read_error = NotSent("refused")
+    world.cloud_set_error = NotSent("broker down")
+    with pytest.raises(CarError):
+        await garage.close()
+    world.cloud_set_error = None
+    result = await garage.close()  # no cooldown: the first one never went out
+    assert result["confirmed"] is True
+    assert result["command_budget"]["commands_in_last_24h"] == 1
+
+
+async def test_a_refused_login_is_auth_failure(settings, world, clock, fake_cloud):
+    fake_cloud.connect_error = cloud_link.LoginRejected("BadLoginException")
+    garage = await started(make_garage(settings, world, clock, fake_cloud))
+    world.local_read_error = NotSent("refused")
+    with pytest.raises(CarError) as caught:
+        await garage.status()
+    assert caught.value.code == errors.AUTH_FAILURE
+    await garage.shutdown()
+
+
+async def test_an_error_reply_reports_the_last_reading(garage, world):
+    world.door = "open"
+    world.local_set_error = Rejected("error")
+    with pytest.raises(CarError) as caught:
+        await garage.close()
+    assert "last reading: open" in caught.value.message
+
+
+async def test_a_failed_lan_is_skipped_for_a_while(garage, world, clock):
+    reads = []
+    original = FakeLocal.read
+
+    async def counting(self, device):
+        reads.append(clock.now)
+        return await original(self, device)
+
+    garage._local.read = counting.__get__(garage._local)
+    world.local_read_error = MaybeSent("no reply")
+    for _ in range(3):
+        assert (await garage.status())["source"] == "cloud"
+        clock.now += 10
+    assert len(reads) == 1  # later reads went straight to the cloud
+    world.local_read_error = None
+    clock.now += door_module.LAN_RETRY_AFTER
+    assert (await garage.status())["source"] == "local"
+
+
+async def test_the_sensor_wait_is_bounded_even_when_reads_hang(
+    settings, world, fake_cloud, monkeypatch
+):
+    monkeypatch.setattr(door_module, "CONFIRM_TIMEOUT", 0.3)
+    monkeypatch.setattr(door_module, "POLL_INTERVAL", 0.05)
+    garage = await started(
+        Garage(
+            settings,
+            credentials,
+            cloud_factory=lambda creds: fake_cloud,
+            local_client=FakeLocal(world),
+        )
+    )
+    world.door = "open"
+    world.door_moves = False
+    reads = 0
+    original = FakeLocal.read
+
+    async def hang_after_first(self, device):
+        nonlocal reads
+        reads += 1
+        if reads > 1:
+            await asyncio.Event().wait()  # never answers
+        return await original(self, device)
+
+    garage._local.read = hang_after_first.__get__(garage._local)
+    fake_cloud.read = hang_after_first.__get__(garage._local)
+    started_at = time.monotonic()
+    with pytest.raises(CarError) as caught:
+        await garage.close()
+    assert caught.value.code == errors.UNCONFIRMED
+    assert time.monotonic() - started_at < 1.0
+    await garage.shutdown()
+
+
+async def test_reads_record_movements_pushes_missed(garage, world, settings):
+    assert garage.activity(5)["door_events_verified"] is False
+    assert "Do not conclude" in garage.activity(5)["note"]
+    world.door = "open"  # moved, and the opener sent no event
+    await garage.status()
+    moved = activity_entries(settings)[-1]
+    assert (moved["event"], moved["door"], moved["via"]) == ("door_moved", "open", "read")
+
+
+async def test_reads_never_start_monitoring(garage, fake_cloud, world, settings):
+    await fake_cloud.on_push("Appliance.System.Online", {"online": {"status": -1}})
+    world.door = "open"
+    await garage.status()
+    assert garage.activity(5)["monitoring_now"] is False
+    assert activity_entries(settings)[-1]["event"] == "monitoring_stopped"
+
+
+async def test_door_events_verified_survives_a_restart(settings, world, clock, fake_cloud):
+    garage = await started(make_garage(settings, world, clock, fake_cloud))
+    await fake_cloud.on_push("Appliance.GarageDoor.State", {"state": [{"channel": 0, "open": 1}]})
+    assert garage.activity(5)["door_events_verified"] is True
+    await garage.shutdown()
+    again = await started(make_garage(settings, world, clock, FakeCloud(world)))
+    result = again.activity(5)
+    assert result["door_events_verified"] is True
+    assert "Do not conclude" not in result["note"]
+    await again.shutdown()

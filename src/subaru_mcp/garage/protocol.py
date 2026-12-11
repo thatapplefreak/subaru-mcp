@@ -78,6 +78,30 @@ def reply_topic(user_id: str, app_id: str) -> str:
     return f"/app/{user_id}-{app_id}/subscribe"
 
 
+# --- what happened to a request -------------------------------------------------------
+# Both paths, LAN and cloud, raise these. Messages are fixed text, never device data.
+
+
+class SendError(Exception):
+    """A request to the opener failed."""
+
+
+class NotSent(SendError):
+    """The request provably never left this machine. Safe to try another path."""
+
+
+class Offline(NotSent):
+    """Meross reports the opener as not connected, so nothing was sent."""
+
+
+class MaybeSent(SendError):
+    """The request may have reached the opener; whether it acted is unknown."""
+
+
+class Rejected(SendError):
+    """The opener answered, and the answer was an error."""
+
+
 class BadReply(Exception):
     """A reply that is not provably from the opener, for the message that was sent."""
 
@@ -151,8 +175,7 @@ def parse_system_all(payload: dict) -> Snapshot:
     last_changed = None
     if isinstance(doors, list) and len(doors) == 1 and isinstance(doors[0], dict):
         entry = doors[0]
-        if entry.get("open") in (0, 1):
-            door = "open" if entry["open"] == 1 else "closed"
+        door = _door_state(entry)
         if isinstance(entry.get("channel"), int):
             channel = entry["channel"]
         changed = entry.get("lmTime")
@@ -174,8 +197,19 @@ def parse_system_all(payload: dict) -> Snapshot:
 
 def parse_door_push(data: dict, channel: int) -> DoorState:
     """Door state for *channel* from an ``Appliance.GarageDoor.State`` push."""
-    for entry in data.get("state") or []:
+    entries = data.get("state") if isinstance(data, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
         if isinstance(entry, dict) and entry.get("channel") == channel:
-            if entry.get("open") in (0, 1):
-                return "open" if entry["open"] == 1 else "closed"
+            return _door_state(entry)
     return "unknown"
+
+
+def _door_state(entry: dict) -> DoorState:
+    """Meross reports ``open`` as 1 or 0. Anything else is not a reading."""
+    match entry.get("open"):
+        case 1:
+            return "open"
+        case 0:
+            return "closed"
+        case _:
+            return "unknown"
