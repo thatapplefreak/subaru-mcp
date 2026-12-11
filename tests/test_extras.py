@@ -4,6 +4,7 @@ import pytest
 
 from subaru_mcp import errors, extras
 from subaru_mcp.errors import CarError
+from subaru_mcp.redact import scrub
 
 from .conftest import FAKE_VIN
 from .replies import EXTRA_REPLIES, FAKE_SERVICE_KEY
@@ -16,7 +17,7 @@ def test_scrub_drops_identifiers_and_masks_vins_at_any_depth():
         "serviceHeaderKey": FAKE_SERVICE_KEY,
         "mileage": 1876,
     }
-    assert extras.scrub(dirty) == {"nested": [{"note": "car [VIN] serviced"}], "mileage": 1876}
+    assert scrub(dirty) == {"nested": [{"note": "car [VIN] serviced"}], "mileage": 1876}
 
 
 def test_maintenance_lists_the_next_two_services_in_mileage_order():
@@ -142,10 +143,10 @@ def test_capabilities_decodes_known_feature_codes():
 
 
 async def test_extra_reads_use_only_allowlisted_gets_and_validate_first(car, controller):
-    await car.maintenance()
-    await car.software_updates()
-    await car.remote_activity()
-    await car.valet_and_alerts()
+    await car.read(extras.MAINTENANCE)
+    await car.read(extras.SOFTWARE_UPDATES)
+    await car.read(extras.REMOTE_ACTIVITY)
+    await car.read(extras.VALET_AND_ALERTS)
     connection = controller._connection
     requested = [path for path, _ in connection.requests]
     assert set(requested) == extras.READ_ENDPOINTS
@@ -176,13 +177,13 @@ async def test_read_refuses_a_path_off_the_allowlist(car, controller):
 async def test_required_read_failure_is_service_unavailable(car, controller):
     controller._connection.failing.add(extras.MAINTENANCE_SCHEDULE)
     with pytest.raises(CarError) as raised:
-        await car.maintenance()
+        await car.read(extras.MAINTENANCE)
     assert raised.value.code == errors.SERVICE_UNAVAILABLE
 
 
 async def test_one_failing_alert_does_not_hide_the_others(car, controller):
     controller._connection.failing.add(extras.SPEED_ALERT)
-    shaped = await car.valet_and_alerts()
+    shaped = await car.read(extras.VALET_AND_ALERTS)
     assert shaped["speed_alert"] == extras.UNAVAILABLE
     assert shaped["valet_mode"]["settings"] is not None
 

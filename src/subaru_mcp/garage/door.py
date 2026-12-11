@@ -37,7 +37,6 @@ from subaru_mcp.garage.activity import (
     MONITORING_STARTED,
     MONITORING_STOPPED,
     ActivityLog,
-    local_iso,
 )
 from subaru_mcp.garage.cloud import CloudLink
 from subaru_mcp.garage.protocol import DoorState, MaybeSent, NotSent, Offline, Rejected, SendError
@@ -48,6 +47,7 @@ from subaru_mcp.garage.settings import (
     load_device_record,
     save_device_record,
 )
+from subaru_mcp.times import local_iso
 
 _LOGGER = logging.getLogger(__name__)
 

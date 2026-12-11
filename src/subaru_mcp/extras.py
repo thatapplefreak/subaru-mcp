@@ -4,18 +4,19 @@ Every path here was checked by hand against a 2026 Outback (g4, Companion+) on
 2026-12-03: a plain GET that reads data stored on Subaru's servers. None sends
 a command, changes a setting, or wakes the car. See ``docs/mysubaru-api.md``.
 
-The functions below turn the raw replies into what tools return. Replies whose
-populated shape has not been seen yet (alerts, valet, activity entries) are
-passed through after ``scrub`` removes identifiers.
+Each ``Read`` below names the paths one tool needs and how to shape the replies
+into what it returns. Replies whose populated shape has not been seen yet (alerts,
+valet, activity entries) are passed through after ``scrub`` removes identifiers.
 """
 
 from __future__ import annotations
 
-import re
-from datetime import datetime
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
-from subaru_mcp.redact import VIN_RE
+from subaru_mcp.redact import scrub
+from subaru_mcp.times import from_epoch_ms
 
 MAINTENANCE_SCHEDULE = "/maintenanceSchedule.json"
 SERVICE_HISTORY = "/serviceHistory.json"
@@ -46,38 +47,6 @@ NEEDS_VIN = frozenset(
 )
 UNAVAILABLE = "UNAVAILABLE"
 
-# Dropped from anything passed through to a client. The second line is what a
-# populated activity entry carries: account IDs, the car's SIM and phone number,
-# and event IDs built from the VIN.
-_IDENTIFIER_KEYS = re.compile(
-    r"(?i)^(vin|vehicleKey|vehicleId|vhsId|.*custId|.*OwnerServiceId|ownerRepairServiceId|"
-    r"serviceHeaderKey|email|phone|firstName|lastName|userName|loginUsername|deviceId|"
-    r"userId|userIdAlt|msisdn|iccId|imsi|imei|eventId|serviceEventId|serviceVin)$"
-)
-
-# Dashboard warning systems the car reports on, by MySubaru feature code.
-WARNING_LIGHT_NAMES = {
-    "ABS_MIL": "Anti-lock brakes",
-    "ATF_MIL": "Transmission oil temperature",
-    "AWD_MIL": "All-wheel drive",
-    "BSDRCT_MIL": "Blind-spot detection / rear cross-traffic alert",
-    "CEL_MIL": "Check engine",
-    "EBD_MIL": "Electronic brake-force distribution",
-    "EOL_MIL": "Engine oil level",
-    "EPAS_MIL": "Power steering",
-    "EPB_MIL": "Electronic parking brake",
-    "ESS_MIL": "EyeSight",
-    "ISS_MIL": "Auto start-stop",
-    "OPL_MIL": "Oil pressure",
-    "RAB_MIL": "Reverse automatic braking",
-    "SRH_MIL": "Steering-responsive headlights",
-    "SRS_MIL": "Airbag",
-    "TEL_MIL": "Telematics",
-    "TPMS_MIL": "Tire pressure",
-    "VDC_MIL": "Vehicle dynamics control",
-    "WASH_MIL": "Washer fluid",
-}
-
 # Feature codes whose meaning is established by subarulink or by a live reply.
 _FEATURES = {
     "remote_engine_start": ("RES",),
@@ -92,31 +61,10 @@ _FEATURES = {
 }
 
 
-def scrub(value: Any) -> Any:
-    """Drop identifier fields and mask anything VIN-shaped, at any depth."""
-    if isinstance(value, dict):
-        return {k: scrub(v) for k, v in value.items() if not _IDENTIFIER_KEYS.match(str(k))}
-    if isinstance(value, list):
-        return [scrub(item) for item in value]
-    if isinstance(value, str):
-        return VIN_RE.sub("[VIN]", value)
-    return value
-
-
 def _date(milliseconds: Any) -> str | None:
     """Epoch milliseconds to a local calendar date."""
-    try:
-        return datetime.fromtimestamp(int(milliseconds) / 1000).astimezone().date().isoformat()
-    except TypeError, ValueError, OverflowError, OSError:
-        return None
-
-
-def _timestamp(milliseconds: Any) -> str | None:
-    try:
-        moment = datetime.fromtimestamp(int(milliseconds) / 1000).astimezone()
-    except TypeError, ValueError, OverflowError, OSError:
-        return None
-    return moment.isoformat(timespec="seconds")
+    moment = from_epoch_ms(milliseconds)
+    return moment.date().isoformat() if moment else None
 
 
 def _miles(value: Any) -> int | None:
@@ -124,28 +72,6 @@ def _miles(value: Any) -> int | None:
         return int(str(value).replace(",", "").strip())
     except TypeError, ValueError:
         return None
-
-
-def enrich_snapshot(snapshot: dict, raw: dict) -> None:
-    """Add details from Subaru's raw replies that subarulink does not parse."""
-    location = ((raw.get("locate") or {}).get("data") or {}).get("result") or {}
-    reported = _timestamp(location.get("locationTimestamp"))
-    if reported:
-        snapshot["location"]["reported_at"] = reported
-
-    # subarulink 0.7.21 takes the fuel level from the "condition" reply, whose other
-    # numbers were stale on the car this was checked against (the odometer was well
-    # behind). Upstream has since switched to vehicleStatus.json; do the same.
-    fuel = ((raw.get("vehicleStatus") or {}).get("data") or {}).get("remainingFuelPercent")
-    if isinstance(fuel, (int, float)) and not isinstance(fuel, bool):
-        snapshot["fuel"]["remaining_percent"] = float(fuel)
-
-    items = ((raw.get("health") or {}).get("data") or {}).get("vehicleHealthItems") or []
-    lights = snapshot["warning_lights"]
-    lights["systems_monitored"] = len(items) or None
-    lights["active"] = [
-        {"code": code, "name": WARNING_LIGHT_NAMES.get(code, code)} for code in lights["active"]
-    ]
 
 
 def shape_capabilities(vehicle: dict, plan: dict) -> dict:
@@ -259,3 +185,31 @@ def shape_valet_and_alerts(replies: dict[str, Any]) -> dict:
         "curfew_alert": _configured(replies.get(CURFEW_ALERT)),
         "note": "null means nothing is configured.",
     }
+
+
+# --- what each tool reads -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Read:
+    """The allowlisted paths one tool reads, and how their replies become its result.
+
+    With *optional*, a path that fails reads as ``UNAVAILABLE`` instead of failing all.
+    """
+
+    paths: tuple[str, ...]
+    shape: Callable[[dict[str, Any]], dict]
+    optional: bool = False
+
+
+MAINTENANCE = Read(
+    (MAINTENANCE_SCHEDULE, SERVICE_HISTORY),
+    lambda r: shape_maintenance(r[MAINTENANCE_SCHEDULE], r[SERVICE_HISTORY]),
+)
+SOFTWARE_UPDATES = Read((OTA_CAMPAIGNS,), lambda r: shape_software_updates(r[OTA_CAMPAIGNS]))
+REMOTE_ACTIVITY = Read((USAGE_REPORT,), lambda r: shape_remote_activity(r[USAGE_REPORT]))
+VALET_AND_ALERTS = Read(
+    (VALET_STATUS, VALET_SETTINGS, BOUNDARY_ALERT, SPEED_ALERT, CURFEW_ALERT),
+    shape_valet_and_alerts,
+    optional=True,
+)

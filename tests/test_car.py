@@ -5,8 +5,9 @@ import subarulink
 import subarulink.const as sc
 
 from subaru_mcp import errors
-from subaru_mcp.car import Car, humanize_age
+from subaru_mcp.car import Car
 from subaru_mcp.errors import CarError
+from subaru_mcp.snapshot import humanize_age
 
 from .conftest import FAKE_PASSWORD, FAKE_PIN, FAKE_USERNAME, FAKE_VIN
 

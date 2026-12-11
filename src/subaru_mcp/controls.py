@@ -21,7 +21,6 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from typing import Any
 
 import subarulink
@@ -32,6 +31,7 @@ from subaru_mcp.budget import Budget
 from subaru_mcp.config import Settings
 from subaru_mcp.errors import CarError, log_detail
 from subaru_mcp.session import NOT_SENT_TO_CAR, Link, MySubaruSession
+from subaru_mcp.times import local_iso
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -145,9 +145,7 @@ class Controls:
             return {
                 "command": name,
                 "confirmed": True,
-                "confirmed_at": datetime.fromtimestamp(self._clock())
-                .astimezone()
-                .isoformat(timespec="seconds"),
+                "confirmed_at": local_iso(self._clock()),
                 "note": "Cached `status` updates when the car next reports, not instantly.",
             }
 

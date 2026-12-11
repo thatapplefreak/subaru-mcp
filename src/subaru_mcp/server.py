@@ -24,12 +24,12 @@ from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from subaru_mcp import errors
+from subaru_mcp import extras, snapshot
 from subaru_mcp.car import Car
 from subaru_mcp.config import Settings
 from subaru_mcp.controls import Controls
 from subaru_mcp.errors import CarError, translate
-from subaru_mcp.redact import install_log_scrubbing
+from subaru_mcp.redact import install_log_scrubbing, scrub
 
 if TYPE_CHECKING:  # the garage package imports meross-iot, which is only loaded when enabled
     from subaru_mcp.garage.door import Garage
@@ -98,7 +98,8 @@ Garage controls are enabled. They move the real door.
 
 
 def _guarded[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
-    """Convert every failure into ``[CODE] message`` with no exception text."""
+    """Scrub every result, and convert every failure into ``[CODE] message`` with no
+    exception text."""
 
     @functools.wraps(fn)
     async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
@@ -116,13 +117,9 @@ def _guarded[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]
                 _LOGGER.error("Tool %s: failed (%s)", name, type(exc).__name__)
             raise ToolError(str(error)) from None
         _LOGGER.info("Tool %s: ok", name)
-        return result
+        return scrub(result)
 
     return wrapper
-
-
-def _slice(snapshot: dict, *keys: str) -> dict:
-    return {key: snapshot[key] for key in (*keys, "data_freshness")}
 
 
 def build_server(
@@ -176,33 +173,27 @@ def build_server(
     @_guarded
     async def fuel() -> dict:
         """Cached fuel level, range and average MPG. Does not wake the car."""
-        return _slice(await car.status(), "fuel")
+        return snapshot.view(await car.status(), "fuel")
 
     @mcp.tool(annotations=_CACHED)
     @_guarded
     async def tire_pressure() -> dict:
         """Cached tire pressures in PSI with the recommended values. Does not wake
         the car. Pressures only update while the car is moving."""
-        snapshot = await car.status()
-        if snapshot["tire_pressure_psi"] is None:
-            raise CarError(errors.UNSUPPORTED, "This vehicle does not report tire pressures.")
-        return _slice(snapshot, "tire_pressure_psi")
+        return snapshot.view(await car.status(), "tire_pressure")
 
     @mcp.tool(annotations=_CACHED)
     @_guarded
     async def odometer() -> dict:
         """Cached odometer reading in miles. Does not wake the car."""
-        return _slice(await car.status(), "odometer_miles")
+        return snapshot.view(await car.status(), "odometer")
 
     @mcp.tool(annotations=_CACHED)
     @_guarded
     async def lock_status() -> dict:
         """Cached door lock state as of the car's last report. Does not wake the
         car, so it can be stale: check `data_freshness` before calling it locked."""
-        snapshot = await car.status()
-        if snapshot["locks"] is None:
-            raise CarError(errors.UNSUPPORTED, "This vehicle does not report door lock status.")
-        return _slice(snapshot, "locks", "doors")
+        return snapshot.view(await car.status(), "lock_status")
 
     @mcp.tool(annotations=_CACHED)
     @_guarded
@@ -223,14 +214,14 @@ def build_server(
     async def maintenance() -> dict:
         """Next scheduled services with miles remaining and the work each includes,
         plus the dealer service history. Does not wake the car."""
-        return await car.maintenance()
+        return await car.read(extras.MAINTENANCE)
 
     @mcp.tool(annotations=_CACHED)
     @_guarded
     async def software_updates() -> dict:
         """Over-the-air software update campaigns for the car and whether each is
         installed. Does not wake the car."""
-        return await car.software_updates()
+        return await car.read(extras.SOFTWARE_UPDATES)
 
     @mcp.tool(annotations=_CACHED)
     @_guarded
@@ -238,14 +229,14 @@ def build_server(
         """Log of remote actions on the car this month (lock, unlock, engine start,
         locate, alerts), from any app or device on the account. Use it to audit
         what was done remotely. Does not wake the car."""
-        return await car.remote_activity()
+        return await car.read(extras.REMOTE_ACTIVITY)
 
     @mcp.tool(annotations=_CACHED)
     @_guarded
     async def valet_and_alerts() -> dict:
         """Valet mode status and settings, and the boundary, speed and curfew
         alerts configured for the car. Read-only. Does not wake the car."""
-        return await car.valet_and_alerts()
+        return await car.read(extras.VALET_AND_ALERTS)
 
     @mcp.tool(annotations=_WAKE)
     @_guarded
@@ -261,8 +252,7 @@ def build_server(
         """WAKES THE CAR and drains its 12V battery. Returns its current location.
         For the last known location without waking the car, use `status`. Limited
         by a wake budget; can take a few minutes."""
-        snapshot = await car.refresh()
-        return {**_slice(snapshot, "location"), "wake_budget": snapshot["wake_budget"]}
+        return snapshot.view(await car.refresh(), "location")
 
     if controls is not None:
         _register_controls(mcp, controls)

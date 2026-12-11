@@ -16,18 +16,15 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 from subaru_mcp import errors
 from subaru_mcp.config import write_private_file
 from subaru_mcp.errors import CarError
+from subaru_mcp.times import local_iso
 
 _DAY = 24 * 60 * 60
-
-
-def _local_iso(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="seconds")
 
 
 class Budget:
@@ -100,7 +97,7 @@ class Budget:
             raise CarError(
                 self._code,
                 f"The {self._noun} budget is spent, {self._reason}. "
-                f"Next {self._noun} allowed at {_local_iso(next_allowed)}.",
+                f"Next {self._noun} allowed at {local_iso(next_allowed)}.",
             )
         stamp = self._clock()
         wakes.append(stamp)
@@ -120,6 +117,6 @@ class Budget:
             f"{self._noun}s_in_last_24h": len(wakes),
             "daily_cap": self._daily_cap,
             "cooldown_minutes": round(self._cooldown / 60, 1),
-            f"last_{self._noun}_at": _local_iso(wakes[-1]) if wakes else None,
-            f"next_{self._noun}_allowed_at": _local_iso(next_allowed) if next_allowed else "now",
+            f"last_{self._noun}_at": local_iso(wakes[-1]) if wakes else None,
+            f"next_{self._noun}_allowed_at": local_iso(next_allowed) if next_allowed else "now",
         }

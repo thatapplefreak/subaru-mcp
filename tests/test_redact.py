@@ -108,3 +108,10 @@ def test_a_secret_split_between_template_and_argument_is_still_scrubbed(caplog):
 def test_oauth_values_in_urls_are_scrubbed():
     out = redact("GET /token?client_secret=abcdef123456&code_verifier=zzz999&keep=1")
     assert "abcdef123456" not in out and "zzz999" not in out and "keep=1" in out
+
+
+def test_scrub_masks_registered_secrets_in_results():
+    from subaru_mcp.redact import register_secret, scrub
+
+    register_secret("a-long-registered-secret")
+    assert scrub({"note": ["x a-long-registered-secret y"]}) == {"note": ["x *** y"]}

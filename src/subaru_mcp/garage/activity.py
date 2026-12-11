@@ -19,10 +19,11 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 from subaru_mcp.config import ensure_private_dir, write_private_file
+from subaru_mcp.times import local_iso
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,10 +36,6 @@ COMMAND = "command"
 
 def _line(entry: dict) -> str:
     return json.dumps(entry, separators=(",", ":")) + "\n"
-
-
-def local_iso(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="seconds")
 
 
 class ActivityLog:

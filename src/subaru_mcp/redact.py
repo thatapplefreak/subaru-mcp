@@ -1,10 +1,11 @@
-"""Scrub credentials, tokens and VINs from text and from every log record."""
+"""Scrub credentials, tokens and VINs from text, from every log record and from tool results."""
 
 from __future__ import annotations
 
 import logging
 import re
 import traceback
+from typing import Any
 
 _SENSITIVE_KEYS = (
     "password|passwd|passwordToken|pin|token|pushToken|secret|cookie|set-cookie|"
@@ -55,6 +56,32 @@ def redact(text: str) -> str:
     out = _KV_RE.sub(lambda m: f"{m.group('key')}=***", out)
     out = VIN_RE.sub("[VIN]", out)
     return out
+
+
+# Dropped from every tool result. The second line is what a populated MySubaru
+# activity entry carries: account IDs, the car's SIM and phone number, and event
+# IDs built from the VIN.
+_IDENTIFIER_KEYS = re.compile(
+    r"(?i)^(vin|vehicleKey|vehicleId|vhsId|.*custId|.*OwnerServiceId|ownerRepairServiceId|"
+    r"serviceHeaderKey|email|phone|firstName|lastName|userName|loginUsername|deviceId|"
+    r"userId|userIdAlt|msisdn|iccId|imsi|imei|eventId|serviceEventId|serviceVin)$"
+)
+
+
+def scrub(value: Any) -> Any:
+    """Drop identifier fields, and mask known secrets and anything VIN-shaped, at any depth.
+
+    Every tool result passes through this on its way to the client.
+    """
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items() if not _IDENTIFIER_KEYS.match(str(k))}
+    if isinstance(value, (list, tuple)):
+        return [scrub(item) for item in value]
+    if isinstance(value, str):
+        value = VIN_RE.sub("[VIN]", value)
+        for secret in sorted(_known_secrets, key=len, reverse=True):
+            value = value.replace(secret, "***")
+    return value
 
 
 def _scrub_argument(value: object) -> object:

@@ -12,6 +12,7 @@ import json
 import pytest
 import subarulink
 
+from subaru_mcp import extras
 from subaru_mcp.car import Car
 
 from .conftest import FAKE_VIN, FakeConnection, FakeController
@@ -214,11 +215,11 @@ async def test_climate_presets_filter_to_gas_and_user_presets(real_car):
 
 async def test_extra_reads_work_through_the_real_connection(real_car):
     car, session = real_car
-    maintenance = await car.maintenance()
+    maintenance = await car.read(extras.MAINTENANCE)
     assert maintenance["next_services"][0]["due_at_miles"] == 6000
-    assert (await car.software_updates())["updates"][0]["status"] == "Up-To-Date"
-    assert (await car.remote_activity())["total_events"] == 0
-    assert (await car.valet_and_alerts())["boundary_alert"] is None
+    assert (await car.read(extras.SOFTWARE_UPDATES))["updates"][0]["status"] == "Up-To-Date"
+    assert (await car.read(extras.REMOTE_ACTIVITY))["total_events"] == 0
+    assert (await car.read(extras.VALET_AND_ALERTS))["boundary_alert"] is None
 
     posts = {endpoint for method, endpoint in session.requests if method == "POST"}
     assert posts == {"/login.json"}  # everything else was a GET

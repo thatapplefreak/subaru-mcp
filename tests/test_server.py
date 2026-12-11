@@ -183,3 +183,15 @@ async def test_every_tool_call_and_outcome_is_logged_without_arguments(client, c
         "Tool list_climate_presets: UNSUPPORTED",
     ]
     assert FAKE_VIN not in caplog.text
+
+
+async def test_every_result_is_scrubbed_on_the_way_out(car, monkeypatch):
+    """A field that slips past a module's own scrubbing still never reaches the client."""
+
+    async def leaky() -> dict:
+        return {"note": f"car {FAKE_VIN}", "vin": FAKE_VIN, "items": [{"email": "x@example.com"}]}
+
+    monkeypatch.setattr(car, "status", leaky)
+    async with Client(build_server(car)) as client:
+        result = await client.call_tool("status", {})
+    assert result.structured_content == {"note": "car [VIN]", "items": [{}]}
