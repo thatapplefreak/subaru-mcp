@@ -30,6 +30,7 @@ Issues = "https://github.com/thatapplefreak/subaru-mcp/issues"
 subaru-mcp = "subaru_mcp.server:main"
 subaru-mcp-login = "subaru_mcp.login:main"
 subaru-mcp-garage-setup = "subaru_mcp.garage.setup:main"
+subaru-mcp-set-home = "subaru_mcp.set_home:main"
 
 [build-system]
 requires = ["uv_build>=0.13.12,<0.14.0"]

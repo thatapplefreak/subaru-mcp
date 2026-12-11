@@ -239,7 +239,9 @@ client connected to the server.
   reports failure. The error says so and tells the client not to resend. Treat
   `[UNCONFIRMED]` as "the engine may be running".
 - **Never remote start in an enclosed space.** If you automate it, do not let
-  the automation close a garage door after a start it could not confirm.
+  the automation close a garage door after a start it could not confirm. With the
+  garage module and a recorded home, the server warns about this; see
+  [Garage safety warning](#garage-safety-warning).
 - Commands have their own budget: `SUBARU_COMMAND_COOLDOWN_SECONDS` (default 30,
   minimum 10) and `SUBARU_COMMAND_DAILY_CAP` (default 20), logged in
   `~/.local/state/subaru-mcp/command_log.json`.
@@ -278,6 +280,37 @@ cloud second. The full requirements are in
   `~/.local/state/subaru-mcp/meross_device.json` (mode 0600) and reads the door.
   It never moves the door. The server also does this by itself when it can reach
   Meross.
+
+### Garage safety warning
+
+A running engine in a closed garage is deadly, and nothing here can tell the
+garage from the driveway. So the server warns and never blocks.
+
+`remote_start` and `garage_close` add a `safety_warning` to their result when:
+
+- **`remote_start`**: the car is at home and the door reads closed or cannot be read.
+- **`garage_close`**: the car is at home and the engine may be running. That is
+  any of: a remote start through this server in the last 15 minutes with no
+  confirmed `remote_stop` since, a remote start in Subaru's activity log in the
+  last 15 minutes, or a cached ignition state that is not off. It warns even when
+  the door was already closed.
+
+"At home" means the car's last known position, cached on Subaru's servers, is
+within 50 m of home. An unknown position counts as at home, and a read that
+fails or takes over 10 seconds counts as the unsafe answer. On an `[UNCONFIRMED]`
+error the warning is added to the error message instead.
+
+It is on only with `MEROSS_ENABLE=true` and a recorded home. To record home, park
+in the garage, turn the car off, and run once:
+
+```sh
+uv run subaru-mcp-set-home
+```
+
+It reads the cached position (it does not wake the car), shows it, and asks before
+saving `~/.config/subaru-mcp/home.json` (mode 0600). Edit `radius_m` there to
+change the radius. Restart the server afterwards. A home file that cannot be read
+stops the server from starting, so the warning is never silently off.
 
 ### Wake budget
 

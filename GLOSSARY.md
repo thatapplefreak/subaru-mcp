@@ -44,6 +44,22 @@ _Avoid_: device, garage controller
 One way of reaching the opener: the LAN or the Meross cloud.
 _Avoid_: transport, channel, route
 
+**Home**:
+The place where the garage is, recorded once from the car's own position while it was parked inside.
+_Avoid_: garage location, base
+
+**At home**:
+The car's last known position is close enough to home that it could be in the garage. It cannot tell the garage from the driveway. A car whose position is unknown counts as possibly at home.
+_Avoid_: in the garage, parked at home
+
+**Engine may be running**:
+Any sign that the engine could be on: a recent remote start that no confirmed stop has ended, a snapshot whose ignition is not off, or not being able to tell. It is never proof the engine is off.
+_Avoid_: engine on, car running
+
+**Garage safety warning**:
+A note added to a remote start or a garage close when the car may be left running behind a closed garage door. It never stops the command.
+_Avoid_: interlock, safety block
+
 **Monitoring window**:
 A stretch of time during which the server was connected and would have seen the door move.
 _Avoid_: watch period, coverage

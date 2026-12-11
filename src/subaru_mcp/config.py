@@ -129,5 +129,9 @@ class Settings:
         return self.state_dir / "command_log.json"
 
     @property
+    def home_path(self) -> Path:
+        return self.config_dir / "home.json"
+
+    @property
     def default_env_file(self) -> Path:
         return self.config_dir / "secrets.env"

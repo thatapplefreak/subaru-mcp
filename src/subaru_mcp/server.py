@@ -34,6 +34,7 @@ from subaru_mcp.session import MySubaruSession
 
 if TYPE_CHECKING:  # the garage package imports meross-iot, which is only loaded when enabled
     from subaru_mcp.garage.door import Garage
+    from subaru_mcp.garage_safety import GarageSafety
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -97,6 +98,13 @@ Garage controls are enabled. They move the real door.
   the user may not be able to see the door.
 """
 
+SAFETY_INSTRUCTIONS = """
+Garage safety: `remote_start` and `garage_close` may return a `safety_warning`
+(inside the message, for an `[UNCONFIRMED]` error). It means the car may be in the
+closed garage with its engine running. Always pass it on to the user. Nothing was
+blocked: the server cannot tell the garage from the driveway.
+"""
+
 
 def _guarded[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """Scrub every result, and convert every failure into ``[CODE] message`` with no
@@ -128,9 +136,11 @@ def build_server(
     controls: Controls | None = None,
     auth: Any = None,
     garage: Garage | None = None,
+    safety: GarageSafety | None = None,
 ) -> FastMCP:
     """Build the server. Control tools exist only when *controls* is given, and
-    garage tools only when *garage* is.
+    garage tools only when *garage* is. *safety*, when given, adds the garage safety
+    warning to `remote_start` and `garage_close`.
 
     *auth* is the OAuth provider for HTTP mode. stdio has no use for one: its
     security boundary is the process that launched it.
@@ -154,6 +164,8 @@ def build_server(
         instructions += GARAGE_INSTRUCTIONS
         if garage.controls_enabled:
             instructions += GARAGE_CONTROL_INSTRUCTIONS
+    if safety is not None:
+        instructions += SAFETY_INSTRUCTIONS
     mcp = FastMCP(
         "subaru",
         instructions=instructions,
@@ -256,9 +268,9 @@ def build_server(
         return snapshot.view(await car.refresh(), "location")
 
     if controls is not None:
-        _register_controls(mcp, controls)
+        _register_controls(mcp, controls, safety)
     if garage is not None:
-        _register_garage(mcp, garage)
+        _register_garage(mcp, garage, safety)
     return mcp
 
 
@@ -268,7 +280,7 @@ _GARAGE_READ = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_w
 _GARAGE_LOG = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 
 
-def _register_garage(mcp: FastMCP, garage: Garage) -> None:
+def _register_garage(mcp: FastMCP, garage: Garage, safety: GarageSafety | None) -> None:
     @mcp.tool(annotations=_GARAGE_READ)
     @_guarded
     async def garage_status() -> dict:
@@ -303,10 +315,12 @@ def _register_garage(mcp: FastMCP, garage: Garage) -> None:
         """MOVES THE GARAGE DOOR: closes it. Only when the user explicitly asks.
         Checks the door first and sends nothing if it is already closed. Waits up
         to a minute for the sensor to confirm the door is down."""
+        if safety is not None:
+            return await safety.garage_close(garage.close)
         return await garage.close()
 
 
-def _register_controls(mcp: FastMCP, controls: Controls) -> None:
+def _register_controls(mcp: FastMCP, controls: Controls, safety: GarageSafety | None) -> None:
     @mcp.tool(annotations=_CONTROL)
     @_guarded
     async def lock() -> dict:
@@ -330,12 +344,16 @@ def _register_controls(mcp: FastMCP, controls: Controls) -> None:
         must exactly match a name from `list_climate_presets` (case is ignored);
         otherwise nothing is sent and the real names are returned. Never start the
         engine in an enclosed space such as a closed garage. Wakes the car."""
+        if safety is not None:
+            return await safety.remote_start(lambda: controls.remote_start(preset_name))
         return await controls.remote_start(preset_name)
 
     @mcp.tool(annotations=_CONTROL)
     @_guarded
     async def remote_stop() -> dict:
         """ACTS ON THE CAR: stops an engine that was started remotely. Wakes the car."""
+        if safety is not None:
+            return await safety.remote_stop(controls.remote_stop)
         return await controls.remote_stop()
 
     @mcp.tool(annotations=_CONTROL)
@@ -422,18 +440,22 @@ def main(argv: list[str] | None = None) -> None:
     controls = Controls(session, settings) if settings.enable_controls else None
     try:
         garage = _build_garage(settings)
+        safety = _build_safety(settings, car, garage)
     except CarError as exc:
         _LOGGER.error("%s", exc)
         raise SystemExit(2) from None
     _LOGGER.info(
-        "Transport %s. Controls %s, unlock %s. Garage %s",
+        "Transport %s. Controls %s, unlock %s. Garage %s. Garage safety warning %s",
         args.transport,
         "ENABLED" if settings.enable_controls else "disabled",
         "ENABLED" if settings.enable_unlock else "disabled",
         "off" if garage is None else "controls ENABLED" if garage.controls_enabled else "read-only",
+        "on" if safety else "off (needs the garage and subaru-mcp-set-home)",
     )
     if args.transport == "stdio":
-        build_server(car, controls, garage=garage).run(transport="stdio", show_banner=False)
+        build_server(car, controls, garage=garage, safety=safety).run(
+            transport="stdio", show_banner=False
+        )
         return
 
     from subaru_mcp import http  # imported late: stdio never needs the OAuth stack
@@ -443,7 +465,20 @@ def main(argv: list[str] | None = None) -> None:
     except CarError as exc:
         _LOGGER.error("%s", exc)
         raise SystemExit(2) from None
-    http.run_http(build_server(car, controls, auth, garage), settings)
+    http.run_http(build_server(car, controls, auth, garage, safety), settings)
+
+
+def _build_safety(settings: Settings, car: Car, garage: Garage | None) -> GarageSafety | None:
+    """The garage safety warning, or None without the garage or a recorded home.
+    Raises if the home file exists but cannot be trusted."""
+    if garage is None:
+        return None
+    from subaru_mcp.garage_safety import GarageSafety, load_home
+
+    home = load_home(settings.home_path)
+    if home is None:
+        return None
+    return GarageSafety(home, car, garage)
 
 
 def _build_garage(settings: Settings) -> Garage | None:
