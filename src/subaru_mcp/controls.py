@@ -8,9 +8,8 @@ Rules every command follows:
 
 * The car must have remote services, a PIN must be configured, and a previously
   rejected PIN blocks everything (three bad PINs lock the MySubaru account).
-* Each command starts on a fresh MySubaru session (see ``Car._ensure_session``),
-  so a stale one cannot fail it, and is charged to a command budget before it
-  is sent.
+* Each command starts on a fresh MySubaru session (see ``session.py``), so a
+  stale one cannot fail it, and is charged to a command budget before it is sent.
 * Success is reported only when subarulink says the car confirmed it. Anything
   else is ``UNCONFIRMED``: the command is never retried here.
 """
@@ -20,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
@@ -28,9 +28,9 @@ import subarulink
 import subarulink.const as sc
 
 from subaru_mcp import errors
-from subaru_mcp.car import Car
 from subaru_mcp.config import Settings
 from subaru_mcp.errors import CarError, log_detail
+from subaru_mcp.session import NOT_SENT_TO_CAR, Link, MySubaruSession
 from subaru_mcp.wake import WakeBudget
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,16 +65,6 @@ SEAT_HEAT = {
 _REASON_RE = re.compile(r"\b([A-Za-z]{3,40}:[A-Za-z0-9]{1,40})\s*$")
 
 
-# Raised before a command leaves for the car: a wrong PIN, or no plan for it.
-_DEFINITELY_NOT_SENT = (
-    subarulink.InvalidPIN,
-    subarulink.PINLockoutProtect,
-    subarulink.VehicleNotSupported,
-    subarulink.InvalidCredentials,
-    subarulink.IncompleteCredentials,
-)
-
-
 def _reason(exc: BaseException) -> str:
     match = _REASON_RE.search(str(exc))
     if not match or match.group(1).endswith(":null") or match.group(1).endswith(":None"):
@@ -87,13 +77,21 @@ def _text_bool(value: bool) -> str:
 
 
 class Controls:
-    def __init__(self, car: Car, settings: Settings, budget: WakeBudget | None = None) -> None:
-        self._car = car
+    def __init__(
+        self,
+        session: MySubaruSession,
+        settings: Settings,
+        budget: WakeBudget | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._session = session
+        self._clock = clock
         self.unlock_enabled = settings.enable_unlock
         self._budget = budget or WakeBudget(
             settings.command_log_path,
             settings.command_cooldown,
             settings.command_daily_cap,
+            clock,
             noun="command",
             code=errors.COMMAND_BUDGET,
         )
@@ -109,22 +107,10 @@ class Controls:
         unconfirmed: str = "It may or may not have happened. Check `status` before trying again.",
         prepare: Callable[[Any, str], Awaitable[Any]] | None = None,
     ) -> dict:
-        car = self._car
 
-        async def operation() -> dict:
-            ctrl, vin = car._ctrl, car._vin
-            if not ctrl.get_remote_status(vin):
-                raise CarError(
-                    errors.UNSUPPORTED,
-                    "Remote commands need an active remote services plan (Companion+).",
-                )
-            if not car._has_pin:
-                raise CarError(
-                    errors.AUTH_NOT_CONFIGURED,
-                    "SUBARU_PIN is not configured, so commands cannot be sent.",
-                )
-            if ctrl.invalid_pin_entered():
-                raise errors.translate(subarulink.PINLockoutProtect("PIN lockout"))
+        async def operation(link: Link) -> dict:
+            ctrl, vin = link.ctrl, link.vin
+            link.require_remote("command")
             if prepare is not None:
                 await prepare(ctrl, vin)  # validation that must pass before anything is sent
             self._budget.reserve()
@@ -138,13 +124,13 @@ class Controls:
                     errors.UNCONFIRMED,
                     f"The car did not confirm `{name}`.{_reason(exc)} {unconfirmed}",
                 ) from None
-            except _DEFINITELY_NOT_SENT:
+            except NOT_SENT_TO_CAR:
                 raise
             except subarulink.SubaruException as exc:
                 # MySubaru failed somewhere between accepting the request and reporting
                 # its result. Whether the car acted is unknown, so it must not read as
-                # a plain failure that a client would retry.
-                car.distrust_session()
+                # a plain failure that a client would retry. The session sees the
+                # cause and will not reuse itself.
                 _LOGGER.warning("Command %s: MySubaru error (%s)", name, log_detail(exc))
                 raise CarError(
                     errors.UNCONFIRMED,
@@ -159,11 +145,13 @@ class Controls:
             return {
                 "command": name,
                 "confirmed": True,
-                "confirmed_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "confirmed_at": datetime.fromtimestamp(self._clock())
+                .astimezone()
+                .isoformat(timespec="seconds"),
                 "note": "Cached `status` updates when the car next reports, not instantly.",
             }
 
-        result = await car._run(operation)
+        result = await self._session.run(operation)
         result["command_budget"] = self._budget.summary()
         return result
 
@@ -235,12 +223,11 @@ class Controls:
     # --- climate presets (stored on Subaru's servers; nothing is sent to the car) ----
 
     async def _edit_presets(self, name: str, edit: Callable[[Any, str], Awaitable[dict]]) -> dict:
-        car = self._car
 
-        async def operation() -> dict:
+        async def operation(link: Link) -> dict:
             try:
                 async with asyncio.timeout(COMMAND_TIMEOUT):
-                    return await edit(car._ctrl, car._vin)
+                    return await edit(link.ctrl, link.vin)
             except subarulink.SubaruException as exc:
                 # subarulink re-validates every preset it saves, including ones made in
                 # the MySubaru app with settings it does not know (seat cooling).
@@ -253,7 +240,7 @@ class Controls:
                 raise
 
         _LOGGER.info("Preset change %s: sending", name)
-        result = await car._run(operation)
+        result = await self._session.run(operation)
         _LOGGER.info("Preset change %s: saved", name)
         return result
 

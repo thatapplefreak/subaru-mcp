@@ -43,7 +43,7 @@ def make_controls(car, settings, clock, *, unlock=False, cooldown=30, cap=20) ->
         noun="command",
         code=errors.COMMAND_BUDGET,
     )
-    return Controls(car, flagged, budget)
+    return Controls(car.session, flagged, budget, clock)
 
 
 @pytest.fixture

@@ -427,7 +427,7 @@ def main(argv: list[str] | None = None) -> None:
 
     settings = Settings.from_env()
     car = Car(settings)
-    controls = Controls(car, settings) if settings.enable_controls else None
+    controls = Controls(car.session, settings) if settings.enable_controls else None
     try:
         garage = _build_garage(settings)
     except CarError as exc:

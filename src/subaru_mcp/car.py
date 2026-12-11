@@ -1,21 +1,15 @@
-"""One authenticated session to the single vehicle on the MySubaru account.
+"""Reads from the single vehicle on the MySubaru account.
 
-This module only reads:
+This module only reads, through ``session.MySubaruSession``:
 
 * ``fetch`` reads the snapshot cached on Subaru's servers. It does not wake the car.
-* ``_read`` GETs a fixed allowlist of other server-side data (maintenance, software
+* ``Link.get`` GETs a fixed allowlist of other server-side data (maintenance, software
   updates, activity log, valet and alert settings) that subarulink has no method for.
 * ``update`` asks the car to report fresh status and location. It wakes the
   telematics unit, so it sits behind the wake budget.
 
-Every operation starts on a MySubaru session no older than ``SESSION_MAX_AGE``.
-Subaru drops an unused session after about half an hour, long before subarulink's
-own four-hour re-login, and answers an expired one with HTTP 401, which
-subarulink's session check raises instead of recovering from. Until the four
-hours were up, every call failed. See ``docs/mysubaru-api.md``.
-
 No control command (lock, unlock, engine, horn, lights, charge) is called here.
-The VIN stays inside this class and never appears in a return value.
+The VIN never appears in a return value.
 """
 
 from __future__ import annotations
@@ -32,19 +26,14 @@ import subarulink
 import subarulink.const as sc
 
 from subaru_mcp import errors, extras
-from subaru_mcp.config import Credentials, Settings, load_credentials, load_device_id
-from subaru_mcp.errors import CarError, log_detail, translate
-from subaru_mcp.redact import register_secret
+from subaru_mcp.config import Credentials, Settings, load_credentials
+from subaru_mcp.errors import CarError
+from subaru_mcp.session import FETCH_TIMEOUT, Link, MySubaruSession
 from subaru_mcp.wake import WakeBudget
 
 _LOGGER = logging.getLogger(__name__)
 
-FETCH_TIMEOUT = 90  # seconds, cached read from Subaru's servers
 WAKE_TIMEOUT = 300  # seconds, subarulink polls the car for up to a few minutes
-CONNECT_RETRY_DELAY = 60  # seconds between login attempts after a failure
-# Seconds a MySubaru session is trusted for. Measured on 2026-12-08: a session left
-# unused still answered after 20 minutes and was dead (HTTP 401) after 35.
-SESSION_MAX_AGE = 5 * 60
 _NEVER = datetime(1990, 1, 1, tzinfo=UTC)  # subarulink's "never fetched" is 1980
 
 _UNKNOWN = "UNKNOWN"
@@ -212,6 +201,8 @@ _PRESET_FIELDS = (
 
 
 class Car:
+    """Reads from MySubaru, and the one budgeted wake. Every call goes through the session."""
+
     def __init__(
         self,
         settings: Settings,
@@ -222,129 +213,23 @@ class Car:
         budget: WakeBudget | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self._settings = settings
-        self._credentials_loader = credentials_loader
-        self._controller_factory = controller_factory
-        self._session_factory = session_factory
+        self.session = MySubaruSession(
+            settings,
+            credentials_loader=credentials_loader,
+            controller_factory=controller_factory,
+            session_factory=session_factory,
+            clock=clock,
+        )
         self._clock = clock
         self._budget = budget or WakeBudget(
             settings.wake_log_path, settings.wake_cooldown, settings.wake_daily_cap, clock
         )
-        self._lock = asyncio.Lock()
-        self._session: Any = None
-        self._ctrl: Any = None
-        self._vin: str | None = None
-        self._has_pin = False
-        self._latched: CarError | None = None  # a login failure that must not be retried
-        self._retry_after = 0.0
-        self._session_at = 0.0  # when the current MySubaru session was logged in
-
-    # --- connection ----------------------------------------------------------
-
-    async def _connect(self) -> None:
-        if self._latched is not None:
-            raise self._latched
-        if self._ctrl is not None:
-            return
-        if self._clock() < self._retry_after:
-            raise CarError(
-                errors.SERVICE_UNAVAILABLE,
-                "The last MySubaru login attempt failed. Try again in a minute.",
-            )
-        device_id = load_device_id(self._settings)
-        if device_id is None:
-            raise CarError(
-                errors.DEVICE_2FA_REQUIRED,
-                "This device is not registered with MySubaru. Run `uv run subaru-mcp-login`.",
-            )
-        credentials = await asyncio.to_thread(self._credentials_loader, self._settings)
-        session = self._session_factory()
-        try:
-            ctrl = self._controller_factory(
-                session,
-                credentials.username,
-                credentials.password,
-                device_id,
-                credentials.pin or "",
-                self._settings.device_name,
-                country=self._settings.country,
-            )
-            async with asyncio.timeout(FETCH_TIMEOUT):
-                found = await ctrl.connect()
-            if not found:
-                raise CarError(errors.VEHICLE_UNAVAILABLE, "No vehicle on the MySubaru account.")
-            if not ctrl.device_registered:
-                raise CarError(
-                    errors.DEVICE_2FA_REQUIRED,
-                    "This device is not registered with MySubaru. Run `uv run subaru-mcp-login`.",
-                )
-            vins = ctrl.get_vehicles()
-            if len(vins) != 1:
-                raise CarError(
-                    errors.VEHICLE_UNAVAILABLE,
-                    f"Expected exactly one vehicle on the account, found {len(vins)}.",
-                )
-        except BaseException as exc:
-            await session.close()
-            if isinstance(exc, Exception):
-                error = translate(exc)
-                if error.code == errors.AUTH_FAILURE:
-                    self._latched = error  # retrying a bad password can lock the account
-                else:
-                    self._retry_after = self._clock() + CONNECT_RETRY_DELAY
-                raise error from None
-            raise
-        self._session, self._ctrl, self._vin = session, ctrl, vins[0]
-        register_secret(vins[0])  # belt and braces on top of the VIN pattern
-        self._has_pin = credentials.pin is not None
-        self._session_at = self._clock()
-        _LOGGER.info("Connected to MySubaru")
-
-    async def _ensure_session(self) -> None:
-        """Log in again unless the session is recent. Sends nothing to the car.
-
-        subarulink keeps a session for four hours and, before most requests, asks
-        Subaru whether it is still valid. Subaru answers that question for an
-        expired session with HTTP 401, which subarulink raises instead of logging
-        in again. And ``remote_start`` sends its first request with no check at
-        all. Dropping the cookie first makes the check log in afresh.
-        """
-        age = self._clock() - self._session_at
-        if age < SESSION_MAX_AGE:
-            return
-        connection = self._ctrl._connection
-        connection.reset_session()
-        async with asyncio.timeout(FETCH_TIMEOUT):
-            renewed = await connection.validate_session(self._vin)
-        if not renewed:
-            raise CarError(
-                errors.SERVICE_UNAVAILABLE,
-                "MySubaru did not accept a new login. Nothing was sent to the car.",
-            )
-        self._session_at = self._clock()
-        _LOGGER.info("MySubaru session renewed")
-
-    def distrust_session(self) -> None:
-        """Make the next operation log in again, whatever the session's age."""
-        self._session_at = 0.0
 
     async def close(self) -> None:
-        session, self._session, self._ctrl, self._vin = self._session, None, None, None
-        if session is not None:
-            await session.close()
+        await self.session.close()
 
-    def _capabilities(self) -> dict[str, Any]:
-        ctrl, vin = self._ctrl, self._vin
-        return {
-            "telematics_generation": ctrl.get_api_gen(vin),
-            "subscription_active": ctrl.get_subscription_status(vin),
-            "remote_services": ctrl.get_remote_status(vin),
-            "remote_engine_start": ctrl.get_res_status(vin),
-            "tire_pressure": ctrl.has_tpms(vin),
-        }
-
-    async def _snapshot(self, *, force: bool = False) -> dict:
-        ctrl, vin = self._ctrl, self._vin
+    async def _snapshot(self, link: Link, *, force: bool = False) -> dict:
+        ctrl, vin = link.ctrl, link.vin
         partial = False
         async with asyncio.timeout(FETCH_TIMEOUT):
             try:
@@ -355,7 +240,7 @@ class Car:
                 _LOGGER.warning("Status response only partly parsed (%s)", type(exc).__name__)
                 partial = True
             info = await ctrl.get_data(vin)
-            capabilities = self._capabilities()
+            capabilities = link.plan()
             capabilities["lock_status"] = await ctrl.has_lock_status(vin)
         snapshot = build_snapshot(info, capabilities, datetime.fromtimestamp(self._clock(), UTC))
         extras.enrich_snapshot(snapshot, ctrl.get_raw_data(vin))
@@ -365,112 +250,65 @@ class Car:
             )
         return snapshot
 
-    async def _run(self, operation: Callable[[], Any]) -> Any:
-        async with self._lock:
-            try:
-                await self._connect()
-                await self._ensure_session()
-                return await operation()
-            except Exception as exc:
-                error = translate(exc)
-                if error.code == errors.AUTH_FAILURE:
-                    # Renewing the session logs in again. A rejected password must
-                    # stop that for good, or repeated tries could lock the account.
-                    self._latched = error
-                if error is not exc:
-                    # An unexplained failure may be a dead session: do not reuse it.
-                    self.distrust_session()
-                    _LOGGER.warning("MySubaru call failed: %s (%s)", error.code, log_detail(exc))
-                raise error from None
-
-    async def _read(self, *paths: str, optional: bool = False) -> dict[str, Any]:
-        """GET allowlisted read-only endpoints. Returns ``{path: data}``.
-
-        subarulink exposes no public way to make its own requests, so this uses the
-        controller's connection object. The contract tests pin that dependency.
-        """
-        connection = self._ctrl._connection
-        replies: dict[str, Any] = {}
-        async with asyncio.timeout(FETCH_TIMEOUT):
-            await connection.validate_session(self._vin)
-            for path in paths:
-                if path not in extras.READ_ENDPOINTS:
-                    raise CarError(errors.INTERNAL, "That data is not on the read allowlist.")
-                params = {"vin": self._vin} if path in extras.NEEDS_VIN else None
-                try:
-                    reply = await connection.get(path, params)
-                    if not reply.get("success"):
-                        raise CarError(
-                            errors.SERVICE_UNAVAILABLE, "MySubaru did not return that data."
-                        )
-                    replies[path] = reply.get("data")
-                except Exception:
-                    if not optional:
-                        raise
-                    replies[path] = extras.UNAVAILABLE
-        return replies
-
     # --- cached reads (never wake the car) ------------------------------------
 
     async def status(self) -> dict:
         """Snapshot cached on Subaru's servers."""
-        snapshot = await self._run(self._snapshot)
+        snapshot = await self.session.run(self._snapshot)
         snapshot["data_freshness"]["source"] = "cached on Subaru's servers; car was not woken"
         return snapshot
 
     async def climate_presets(self) -> list[dict]:
-        async def operation() -> list[dict]:
-            ctrl, vin = self._ctrl, self._vin
+        async def operation(link: Link) -> list[dict]:
             async with asyncio.timeout(FETCH_TIMEOUT):
                 # Raises VehicleNotSupported without a remote-start capable plan.
-                await ctrl.list_climate_preset_names(vin)
-                info = await ctrl.get_data(vin)
+                await link.ctrl.list_climate_preset_names(link.vin)
+                info = await link.ctrl.get_data(link.vin)
             return [
                 {label: preset.get(key) for label, key in _PRESET_FIELDS}
                 for preset in info.get(sc.VEHICLE_CLIMATE) or []
             ]
 
-        return await self._run(operation)
+        return await self.session.run(operation)
 
     async def capabilities(self) -> dict:
         """What the car and plan support. Uses only data returned at login."""
 
-        async def operation() -> dict:
-            ctrl, vin = self._ctrl, self._vin
-            plan = self._capabilities()
+        async def operation(link: Link) -> dict:
+            plan = link.plan()
             async with asyncio.timeout(FETCH_TIMEOUT):
-                plan["lock_status"] = await ctrl.has_lock_status(vin)
-            vehicle = ctrl.get_raw_data(vin).get("switchVehicle") or {}
+                plan["lock_status"] = await link.ctrl.has_lock_status(link.vin)
+            vehicle = link.ctrl.get_raw_data(link.vin).get("switchVehicle") or {}
             return extras.shape_capabilities(vehicle, plan)
 
-        return await self._run(operation)
+        return await self.session.run(operation)
 
     async def maintenance(self) -> dict:
-        async def operation() -> dict:
-            replies = await self._read(extras.MAINTENANCE_SCHEDULE, extras.SERVICE_HISTORY)
+        async def operation(link: Link) -> dict:
+            replies = await link.get(extras.MAINTENANCE_SCHEDULE, extras.SERVICE_HISTORY)
             return extras.shape_maintenance(
                 replies[extras.MAINTENANCE_SCHEDULE], replies[extras.SERVICE_HISTORY]
             )
 
-        return await self._run(operation)
+        return await self.session.run(operation)
 
     async def software_updates(self) -> dict:
-        async def operation() -> dict:
-            replies = await self._read(extras.OTA_CAMPAIGNS)
+        async def operation(link: Link) -> dict:
+            replies = await link.get(extras.OTA_CAMPAIGNS)
             return extras.shape_software_updates(replies[extras.OTA_CAMPAIGNS])
 
-        return await self._run(operation)
+        return await self.session.run(operation)
 
     async def remote_activity(self) -> dict:
-        async def operation() -> dict:
-            replies = await self._read(extras.USAGE_REPORT)
+        async def operation(link: Link) -> dict:
+            replies = await link.get(extras.USAGE_REPORT)
             return extras.shape_remote_activity(replies[extras.USAGE_REPORT])
 
-        return await self._run(operation)
+        return await self.session.run(operation)
 
     async def valet_and_alerts(self) -> dict:
-        async def operation() -> dict:
-            replies = await self._read(
+        async def operation(link: Link) -> dict:
+            replies = await link.get(
                 extras.VALET_STATUS,
                 extras.VALET_SETTINGS,
                 extras.BOUNDARY_ALERT,
@@ -480,7 +318,7 @@ class Car:
             )
             return extras.shape_valet_and_alerts(replies)
 
-        return await self._run(operation)
+        return await self.session.run(operation)
 
     # --- wake (drains the 12V battery, budgeted) ------------------------------
 
@@ -490,33 +328,21 @@ class Car:
     async def refresh(self) -> dict:
         """Wake the car, wait for it to report, and return the fresh snapshot."""
 
-        async def operation() -> dict:
-            ctrl, vin = self._ctrl, self._vin
-            if not ctrl.get_remote_status(vin):
-                raise CarError(
-                    errors.UNSUPPORTED,
-                    "Refreshing from the car needs an active remote services plan (Companion+).",
-                )
-            if not self._has_pin:
-                raise CarError(
-                    errors.AUTH_NOT_CONFIGURED,
-                    "SUBARU_PIN is not configured, so the car cannot be woken.",
-                )
-            if ctrl.invalid_pin_entered():
-                raise translate(subarulink.PINLockoutProtect("PIN lockout"))
+        async def operation(link: Link) -> dict:
+            link.require_remote("refresh")
             self._budget.reserve()
             _LOGGER.info("Waking the car for a status refresh")
             async with asyncio.timeout(WAKE_TIMEOUT):
-                confirmed = await ctrl.update(vin, force=True)
+                confirmed = await link.ctrl.update(link.vin, force=True)
             if not confirmed:
                 raise CarError(
                     errors.VEHICLE_UNAVAILABLE,
                     "The car did not confirm the refresh. Cached data is unchanged.",
                 )
-            snapshot = await self._snapshot(force=True)
+            snapshot = await self._snapshot(link, force=True)
             snapshot["data_freshness"]["source"] = "car was woken and reported fresh data"
             return snapshot
 
-        snapshot = await self._run(operation)
+        snapshot = await self.session.run(operation)
         snapshot["wake_budget"] = self._budget.summary()
         return snapshot

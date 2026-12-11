@@ -327,3 +327,40 @@ async def test_refresh_without_a_pin_never_contacts_the_car(registered, controll
 )
 def test_humanize_age(seconds, expected):
     assert humanize_age(seconds) == expected
+
+
+# --- the session's error rule, for any operation ---------------------------------
+# An operation may turn a MySubaru failure into its own CarError. The session must
+# still see the cause and not reuse itself; only refusals with no cause leave it be.
+
+
+async def test_an_operation_that_wraps_a_mysubaru_failure_still_drops_the_session(
+    car, controller, clock
+):
+    await car.status()
+
+    async def wraps(link):
+        try:
+            raise subarulink.SubaruException("HTTP 500: " + FAKE_VIN)
+        except subarulink.SubaruException:
+            raise CarError(errors.UNCONFIRMED, "wrapped") from None
+
+    with pytest.raises(CarError) as raised:
+        await car.session.run(wraps)
+    assert raised.value.code == errors.UNCONFIRMED
+    clock.advance(seconds=5)
+    await car.status()
+    assert controller._connection.resets == 1
+
+
+async def test_a_refusal_with_no_cause_keeps_the_session(car, controller, clock):
+    await car.status()
+
+    async def refuses(link):
+        raise CarError(errors.INVALID_ARGUMENT, "no")
+
+    with pytest.raises(CarError):
+        await car.session.run(refuses)
+    clock.advance(seconds=5)
+    await car.status()
+    assert controller._connection.resets == 0

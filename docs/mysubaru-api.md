@@ -45,7 +45,7 @@ quick-start preset) is sent with no session check at all, so it failed even
 after four hours.
 
 Dropping the cookie first (`reset_session`) and then calling `validate_session`
-logs in cleanly. `Car._ensure_session` does that before any operation whose
+logs in cleanly. `MySubaruSession._ensure_session` (`session.py`) does that before any operation whose
 session is more than five minutes old. A client that polls every few minutes
 never lets a session go unused, which may be why this is not widely reported.
 
