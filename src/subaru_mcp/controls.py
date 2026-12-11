@@ -35,6 +35,16 @@ from subaru_mcp.times import local_iso
 
 _LOGGER = logging.getLogger(__name__)
 
+# Errors that keep their own meaning (PIN_INVALID, UNSUPPORTED, AUTH_FAILURE, ...)
+# instead of becoming UNCONFIRMED. Only NOT_SENT_TO_CAR among them refunds the charge.
+_REPORTED_AS_THEMSELVES = (
+    subarulink.InvalidPIN,
+    subarulink.PINLockoutProtect,
+    subarulink.VehicleNotSupported,
+    subarulink.InvalidCredentials,
+    subarulink.IncompleteCredentials,
+)
+
 COMMAND_TIMEOUT = 330  # subarulink polls for up to about five minutes
 MAX_USER_PRESETS = 4
 
@@ -124,8 +134,8 @@ class Controls:
                         errors.UNCONFIRMED,
                         f"The car did not confirm `{name}`.{_reason(exc)} {unconfirmed}",
                     ) from None
-                except NOT_SENT_TO_CAR:
-                    raise  # nothing reached the car: the budget refunds the charge
+                except _REPORTED_AS_THEMSELVES:
+                    raise  # the budget refunds only NOT_SENT_TO_CAR
                 except subarulink.SubaruException as exc:
                     # MySubaru failed somewhere between accepting the request and reporting
                     # its result. Whether the car acted is unknown, so it must not read as

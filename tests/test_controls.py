@@ -462,3 +462,20 @@ async def test_a_command_subaru_refuses_before_sending_gets_its_budget_back(cont
         await controls.lock()
     assert raised.value.code == errors.UNSUPPORTED
     assert controls.budget()["commands_in_last_24h"] == 0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        subarulink.InvalidPIN("Invalid PIN! during polling"),
+        subarulink.InvalidCredentials("2FA authentication required: DEVICE_NOT_AUTHENTICATED"),
+    ],
+)
+async def test_errors_subarulink_can_raise_after_sending_keep_the_charge(
+    controls, controller, error
+):
+    """subarulink raises these while polling a command MySubaru already accepted."""
+    controller.command_error = error
+    with pytest.raises(CarError):
+        await controls.lock()
+    assert controls.budget()["commands_in_last_24h"] == 1

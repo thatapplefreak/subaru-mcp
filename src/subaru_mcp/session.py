@@ -46,15 +46,11 @@ CONNECT_RETRY_DELAY = 60  # seconds between login attempts after a failure
 # unused still answered after 20 minutes and was dead (HTTP 401) after 35.
 SESSION_MAX_AGE = 5 * 60
 
-# Raised by subarulink before a request reaches the car: a wrong PIN, no plan for
-# the feature, or a login problem. The car cannot have acted.
-NOT_SENT_TO_CAR = (
-    subarulink.InvalidPIN,
-    subarulink.PINLockoutProtect,
-    subarulink.VehicleNotSupported,
-    subarulink.InvalidCredentials,
-    subarulink.IncompleteCredentials,
-)
+# Raised by subarulink only before a request is sent: a PIN already rejected once,
+# or no plan for the feature. Nothing else proves that. InvalidPIN and
+# InvalidCredentials can also come back while subarulink polls for the result of a
+# command MySubaru already accepted, so they do not belong here.
+NOT_SENT_TO_CAR = (subarulink.PINLockoutProtect, subarulink.VehicleNotSupported)
 
 Purpose = Literal["refresh", "command"]
 _REMOTE_REFUSALS: dict[Purpose, tuple[str, str]] = {

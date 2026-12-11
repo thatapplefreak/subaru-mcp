@@ -284,8 +284,9 @@ cloud second. The full requirements are in
 Defaults: at most one wake every 2 hours and 3 per rolling 24 hours, stored in
 `~/.local/state/subaru-mcp/wake_log.json` so restarts do not reset it. An attempt
 is charged when it is sent, even if the car never answers. The charge is
-refunded only when MySubaru refused the request before it reached the car (a
-wrong PIN, or no plan for the feature). The command budget works the same way.
+refunded only when subarulink refused the request before sending it (a PIN
+already rejected once, or no plan for the feature). The command budget works the
+same way.
 
 | Variable | Default | |
 |---|---|---|
