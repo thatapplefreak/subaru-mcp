@@ -19,6 +19,7 @@ classifiers = [
 dependencies = [
     "fastmcp>=4.2.6",
     "meross-iot>=0.4.10.4,<0.4.11",  # garage/cloud.py uses its private MQTT connect
+    "pydantic>=2",
     "subarulink>=0.7.21,<0.8",  # car.py uses its private connection object
 ]
 

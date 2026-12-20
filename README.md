@@ -132,7 +132,7 @@ Settings go in `~/.config/subaru-mcp/server.env`, copied from
 
 | Variable | |
 |---|---|
-| `SUBARU_MCP_BASE_URL` | The tunnel's public URL, `https://<machine>.<tailnet>.ts.net`. No path. |
+| `SUBARU_MCP_BASE_URL` | The public URL without the final `/mcp`: `https://<machine>.<tailnet>.ts.net`, or with a path prefix when a reverse proxy shares the name with other servers, `https://<machine>.<tailnet>.ts.net/subaru`. A prefix is plain segments of letters, digits, `-` and `_`. Refused at start: a URL ending in `/mcp`, a prefix whose first segment is a name the server keeps for its own addresses (`mcp`, `auth`, `token`, `authorize`, `register`, `consent`, `revoke`), a query, a fragment, credentials, and a host that is not a plain DNS name or IPv4 address written the usual way. A port is accepted, but Claude connects on port 443 only. |
 | `SUBARU_MCP_PORT` | Loopback port. Default `8765`. |
 | `SUBARU_MCP_GITHUB_LOGIN`, `SUBARU_MCP_GITHUB_USER_ID` | The allowed account. `gh api user --jq .id` prints the ID. |
 
@@ -145,8 +145,8 @@ Steps:
 
 1. **GitHub OAuth app.** github.com > Settings > Developer settings > OAuth Apps >
    New. Homepage URL: the base URL. Authorization callback URL:
-   `<base URL>/auth/callback`. Store the client ID and a new client secret
-   where the two references point.
+   `<base URL>/auth/callback`, with the path prefix if the base URL has one.
+   Store the client ID and a new client secret where the two references point.
 2. **Service.** [`deploy/subaru-mcp.service`](deploy/subaru-mcp.service) is a
    systemd user unit. It assumes the repository is at `~/code/subaru-mcp` and
    that `op` is on the `PATH` it sets; edit both if yours differ. Link it, so
@@ -165,6 +165,8 @@ Steps:
    machine in the admin console, then run `tailscale funnel --bg 8765` (on
    Windows itself if the server runs in WSL with mirrored networking).
    Do this last: it is the step that makes the server reachable from the internet.
+   When other servers use the same host name, follow
+   [Sharing one host name](#sharing-one-host-name) instead.
 4. **Client.** In Claude: Settings > Connectors > Add custom connector, URL
    `<base URL>/mcp`. Sign in with GitHub when prompted.
 
@@ -172,6 +174,73 @@ To cut off access at once: `tailscale funnel reset`, or stop the service.
 
 Expect internet scanners to probe the public URL within hours. They get `401`
 or `404`.
+
+#### Sharing one host name
+
+Claude connects to a custom connector on port 443 only, and a Tailscale machine
+has one public name. To run several MCP servers on one machine, put a reverse
+proxy on loopback behind the tunnel and give each server a path prefix, which
+the proxy strips before forwarding:
+
+```
+MCP client ──https, 443──> tunnel ──> 127.0.0.1:8764 (proxy) ── /subaru/... ──> 127.0.0.1:8765 (this server)
+```
+
+Set `SUBARU_MCP_BASE_URL=https://<machine>.<tailnet>.ts.net/subaru` and restart.
+The address clients use becomes `<base URL>/mcp`, and the GitHub OAuth app's
+callback `<base URL>/auth/callback`, both with the prefix. Changing the base URL
+signs every client out: each has to be added again at the new address.
+
+Clients look up three sign-in addresses *outside* the prefix, because the
+standards (RFC 9728, RFC 8414) put `.well-known` first. The proxy needs a rule
+for each, and has to refuse the addresses that would otherwise redirect a client
+out of the prefix. For nginx:
+
+```nginx
+location /subaru/ {                 # the trailing slash on proxy_pass strips the prefix
+    proxy_pass http://127.0.0.1:8765/;
+}
+location ~ "[\x00-\x1f\x7f]" {      # no address holds a control character; keep this rule first
+    return 404;
+}
+location ~ ^/subaru/.+/$ {          # the server would redirect to a path without the prefix
+    return 404;
+}
+location = /subaru {                # nginx would redirect to its own loopback port
+    return 404;
+}
+location = /.well-known/oauth-protected-resource/subaru/mcp {    # served at this same path
+    proxy_pass http://127.0.0.1:8765/.well-known/oauth-protected-resource/subaru/mcp;
+}
+location = /.well-known/oauth-authorization-server/subaru {      # served without the suffix
+    proxy_pass http://127.0.0.1:8765/.well-known/oauth-authorization-server;
+}
+location = /.well-known/openid-configuration/subaru {            # alias of the one above
+    proxy_pass http://127.0.0.1:8765/.well-known/oauth-authorization-server;
+}
+```
+
+The proxy must pass the public host name through (`proxy_set_header Host $http_host;`):
+the server refuses a request addressed to any other name. Turn response
+buffering off (`proxy_buffering off;`), since MCP answers can be long streams.
+
+Check it through the proxy with the public host name in the `Host` header
+before pointing the tunnel at it. The first three answers must carry the prefix:
+
+```sh
+H=<machine>.<tailnet>.ts.net; P=http://127.0.0.1:8764
+curl -si -X POST -H "Host: $H" $P/subaru/mcp | grep -i www-authenticate
+curl -s -H "Host: $H" $P/.well-known/oauth-protected-resource/subaru/mcp
+curl -s -H "Host: $H" $P/.well-known/oauth-authorization-server/subaru
+curl -si -X POST -H "Host: $H" $P/subaru/mcp/ | head -1           # 404
+```
+
+Then point the tunnel at the proxy instead of at this server. With Tailscale this
+replaces what port 443 forwarded to before:
+
+```sh
+tailscale funnel --bg --https=443 8764
+```
 
 #### Other clients (Grok Bot and others)
 

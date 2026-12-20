@@ -1,8 +1,12 @@
 """HTTP mode and GitHub sign-in, exercised in-process. No socket is opened."""
 
+import base64
 import dataclasses
+import hashlib
+import re
 import stat
 from contextlib import asynccontextmanager
+from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
@@ -40,12 +44,12 @@ def app(car, http_settings):
 
 
 @asynccontextmanager
-async def serving(app):
+async def serving(app, base_url=BASE_URL):
     """A client talking to the ASGI app directly. Opened inside the test's own task,
     because the app's lifespan cannot be entered and left from different tasks."""
     async with app.router.lifespan_context(app):
         transport = httpx2.ASGITransport(app=app)
-        async with httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        async with httpx2.AsyncClient(transport=transport, base_url=base_url) as client:
             yield client
 
 
@@ -99,7 +103,41 @@ async def test_a_token_github_rejects_stays_rejected(monkeypatch):
     [
         ({"base_url": None}, "SUBARU_MCP_BASE_URL is not set"),
         ({"base_url": "http://car.example.ts.net"}, "must look like https://host"),
-        ({"base_url": "https://car.example.ts.net/mcp"}, "must look like https://host"),
+        # The address clients are given is not the base URL: the server adds /mcp itself.
+        ({"base_url": "https://car.example.ts.net/mcp"}, "must not end in /mcp"),
+        ({"base_url": "https://car.example.ts.net:8443/mcp"}, "must not end in /mcp"),
+        ({"base_url": "https://car.example.ts.net/car/mcp"}, "must not end in /mcp"),
+        ({"base_url": "https://car.example.ts.net/car?x=1"}, "must look like https://host"),
+        ({"base_url": "https://car.example.ts.net/car#top"}, "must look like https://host"),
+        ({"base_url": "https://car.example.ts.net//car"}, "must look like https://host"),
+        ({"base_url": "https://car.example.ts.net/a/../b"}, "must look like https://host"),
+        ({"base_url": "https://car.example.ts.net/.well-known"}, "must look like https://host"),
+        ({"base_url": "https://owner:pw@car.example.ts.net"}, "must look like https://host"),
+        ({"base_url": "https://car.example.ts.net:abc"}, "must look like https://host"),
+        ({"base_url": "https://car.example.ts.net:99999"}, "must look like https://host"),
+        ({"base_url": "https://car.example.ts.net:/car"}, "must look like https://host"),
+        ({"base_url": "https://c ar.example.ts.net/car"}, "must look like https://host"),
+        ({"base_url": "https://c\u00e4r.example.ts.net"}, "must look like https://host"),
+        ({"base_url": "https://[::1"}, "must look like https://host"),
+        ({"base_url": "https://[::1]:8443"}, "must look like https://host"),
+        ({"base_url": "https://car.example.ts.net/MCP"}, "must not end in /mcp"),
+        ({"base_url": "https://car.example.ts.net/car/Mcp"}, "must not end in /mcp"),
+        # A prefix that is one of the server's own addresses would take that address
+        # away from another server on the same host name.
+        ({"base_url": "https://car.example.ts.net/auth"}, "must not use /auth"),
+        ({"base_url": "https://car.example.ts.net/Token/car"}, "must not use /token"),
+        ({"base_url": "https://car.example.ts.net/consent"}, "must not use /consent"),
+        ({"base_url": "https://car.example.ts.net/mcp/car"}, "must not use /mcp"),
+        ({"base_url": "https://car.example.ts.net/authorize"}, "must not use /authorize"),
+        ({"base_url": "https://car.example.ts.net/register"}, "must not use /register"),
+        ({"base_url": "https://car.example.ts.net/revoke"}, "must not use /revoke"),
+        # Hosts the sign-in library refuses, or rewrites into a different address.
+        ({"base_url": "https://car.example.5"}, "must look like https://host"),
+        ({"base_url": "https://1.2.3.256"}, "must look like https://host"),
+        ({"base_url": "https://xn--a.example"}, "must look like https://host"),
+        ({"base_url": "https://2130706433"}, "must look like https://host"),
+        ({"base_url": "https://1.2.3"}, "must look like https://host"),
+        ({"base_url": "https://1.2.3.04"}, "must look like https://host"),
         ({"github_login": None}, "SUBARU_MCP_GITHUB_LOGIN"),
         ({"github_user_id": None}, "SUBARU_MCP_GITHUB_USER_ID"),
     ],
@@ -331,3 +369,227 @@ def test_extra_callbacks_are_read_from_a_comma_separated_setting():
         {"SUBARU_MCP_EXTRA_REDIRECT_URIS": " https://a.example/cb , myapp://oauth/cb ,"}
     )
     assert settings.extra_redirect_uris == ("https://a.example/cb", "myapp://oauth/cb")
+
+
+def test_a_base_url_with_a_port_is_accepted(http_settings):
+    settings = dataclasses.replace(http_settings, base_url="https://car.example.ts.net:8443")
+    http.validate_http_settings(settings)
+    assert http.host_rules(settings)["allowed_hosts"][0] == "car.example.ts.net:8443"
+
+
+# --- behind a reverse proxy that shares one host name between servers -------------------------
+
+PREFIXED_URL = f"{BASE_URL}/car"
+
+
+@pytest.fixture
+def prefixed_settings(http_settings) -> Settings:
+    return dataclasses.replace(http_settings, base_url=PREFIXED_URL)
+
+
+def test_a_base_url_with_a_path_prefix_is_accepted(prefixed_settings):
+    http.validate_http_settings(prefixed_settings)
+    rules = http.host_rules(prefixed_settings)
+    assert rules["allowed_hosts"][0] == "car.example.ts.net"
+    # A browser's Origin header never carries a path.
+    assert rules["allowed_origins"] == [BASE_URL]
+
+
+def test_a_trailing_slash_on_the_base_url_is_dropped():
+    settings = Settings.from_env({"SUBARU_MCP_BASE_URL": f"{PREFIXED_URL}/"})
+    assert settings.base_url == PREFIXED_URL
+
+
+async def test_under_a_prefix_every_advertised_address_carries_it(car, prefixed_settings):
+    """The proxy strips the prefix before forwarding, so the app's own routes stay at the
+    root, but every address it hands to a client must be the public one."""
+    async with serving(app_for(car, prefixed_settings)) as web:
+        reply = await web.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert reply.status_code == 401
+        # RFC 9728 puts the well-known part before the path, so this one address is
+        # outside the prefix and the proxy must route it here by itself.
+        metadata_path = "/.well-known/oauth-protected-resource/car/mcp"
+        assert f'resource_metadata="{BASE_URL}{metadata_path}"' in reply.headers["www-authenticate"]
+
+        resource = (await web.get(metadata_path)).json()
+        assert resource["resource"] == f"{PREFIXED_URL}/mcp"
+        assert resource["authorization_servers"] == [PREFIXED_URL]
+
+        server = (await web.get("/.well-known/oauth-authorization-server")).json()
+        assert server["issuer"] == PREFIXED_URL
+        assert server["authorization_endpoint"] == f"{PREFIXED_URL}/authorize"
+        assert server["token_endpoint"] == f"{PREFIXED_URL}/token"
+        assert server["registration_endpoint"] == f"{PREFIXED_URL}/register"
+
+
+async def test_the_addresses_a_reverse_proxy_must_route_by_name(car, prefixed_settings):
+    """Clients look up three sign-in addresses outside the prefix (RFC 9728, RFC 8414 and
+    its OpenID alias). The README tells a proxy where to send each. If a library upgrade
+    moved one, nothing else would notice until sign-in failed."""
+    async with serving(app_for(car, prefixed_settings)) as web:
+        # Forwarded unchanged.
+        assert (await web.get("/.well-known/oauth-protected-resource/car/mcp")).status_code == 200
+        # Forwarded to the address without the prefix: the app does not answer with it.
+        for name in ("oauth-authorization-server", "openid-configuration"):
+            assert (await web.get(f"/.well-known/{name}/car")).status_code == 404, name
+        document = await web.get("/.well-known/oauth-authorization-server")
+        assert document.json()["issuer"] == PREFIXED_URL
+        # Everything else a client is sent to is under the prefix, which the proxy strips.
+        addresses = [v for v in document.json().values() if isinstance(v, str) and "://" in v]
+        ours = [a for a in addresses if urlsplit(a).netloc == "car.example.ts.net"]
+        assert ours and all(a == PREFIXED_URL or a.startswith(f"{PREFIXED_URL}/") for a in ours)
+
+
+PUBLIC_HOST = {"Host": "car.example.ts.net"}
+
+
+@pytest.mark.parametrize(
+    ("headers", "allowed"),
+    [
+        (PUBLIC_HOST, True),  # a client that is a server sends no Origin
+        (PUBLIC_HOST | {"Origin": BASE_URL}, True),
+        (PUBLIC_HOST | {"Origin": PREFIXED_URL}, False),  # not an origin: it has a path
+        (PUBLIC_HOST | {"Origin": "https://evil.example"}, False),
+        ({"Host": "evil.example"}, False),
+    ],
+)
+async def test_under_a_prefix_the_host_rules_still_hold(
+    car, controller, prefixed_settings, headers, allowed
+):
+    # As the reverse proxy delivers a request: plain http on loopback, with the public
+    # name in Host. Over https the library would also admit any Origin equal to the
+    # request's own, and the list of allowed origins would never be consulted.
+    async with serving(app_for(car, prefixed_settings), "http://127.0.0.1:8765") as web:
+        reply = await web.post(
+            "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=headers
+        )
+    if allowed:
+        assert reply.status_code == 401  # past the host rules, stopped at sign-in
+    else:
+        assert reply.status_code in (400, 403, 421), reply.status_code
+    assert controller.calls == []
+
+
+def test_the_public_host_is_compared_the_way_the_sign_in_library_writes_it(http_settings):
+    """The library lower-cases the host and drops port 443 in every address it hands out."""
+    settings = dataclasses.replace(http_settings, base_url="https://CAR.Example.ts.net:443/car")
+    http.validate_http_settings(settings)
+    rules = http.host_rules(settings)
+    assert rules["allowed_hosts"][0] == "car.example.ts.net"
+    assert rules["allowed_origins"] == [BASE_URL]
+
+
+@pytest.mark.parametrize(
+    ("base_url", "accepted"),
+    [
+        (BASE_URL, True),
+        (f"{BASE_URL}:8443", True),
+        (PREFIXED_URL, True),
+        (f"{BASE_URL}/a/b-c_d", True),
+        ("https://CAR.Example.ts.net:443/car", True),
+        ("https://192.0.2.7", True),
+        ("https://car-2.example.ts.net", True),
+        ("https://localhost", True),
+        # The sign-in library refuses these, or rewrites them into a different address.
+        ("https://car.example.5", False),
+        ("https://car.1", False),
+        ("https://example.0x10", False),
+        ("https://999.1.1.1", False),
+        ("https://1.2.3.256", False),
+        ("https://1.2.3.4.5", False),
+        ("https://4294967296", False),
+        ("https://4294967295", False),
+        ("https://xn--a.example", False),
+        ("https://xn--zz.example", False),
+        ("https://2130706433", False),
+        ("https://0x7f000001", False),
+        ("https://017700000001", False),
+        ("https://127.1", False),
+        ("https://1.2.3", False),
+        ("https://1.2.3.04", False),
+        ("https://0", False),
+    ],
+)
+def test_an_accepted_base_url_is_one_the_sign_in_library_takes_and_writes_the_same_way(
+    http_settings, base_url, accepted
+):
+    """Otherwise the server would die with a traceback instead of a clean refusal, or
+    hand out addresses on a host its own host rule then refuses."""
+    settings = dataclasses.replace(http_settings, base_url=base_url)
+    assert (http.base_url_problem(base_url) is None) is accepted
+    if accepted:
+        auth = http.build_auth(settings, OAuthSecrets("Ov23liFAKE", FAKE_CLIENT_SECRET), "k" * 64)
+        assert urlsplit(str(auth.base_url)).netloc == http.public_host(settings)
+    else:
+        with pytest.raises(CarError):
+            http.validate_http_settings(settings)
+
+
+async def test_under_a_prefix_sign_in_keeps_the_prefix_all_the_way_to_github(
+    car, prefixed_settings
+):
+    """The browser's steps: each redirect stays under the prefix, and GitHub is told to
+    come back to the callback under it."""
+    callback = "https://claude.ai/api/mcp/auth_callback"
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(b"v" * 64).digest()).rstrip(b"=")
+    async with serving(app_for(car, prefixed_settings)) as web:
+        client = (await web.post("/register", json=registration(callback))).json()
+        started = await web.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client["client_id"],
+                "redirect_uri": callback,
+                "code_challenge": challenge.decode(),
+                "code_challenge_method": "S256",
+                "state": "made-up-state",
+            },
+        )
+        assert started.status_code == 302
+        assert started.headers["location"].startswith(f"{PREFIXED_URL}/consent?")
+
+        # The proxy strips the prefix, so the app is asked for /consent.
+        query = parse_qs(urlsplit(started.headers["location"]).query)
+        page = await web.get("/consent", params=query)
+        assert page.status_code == 200
+        fields = dict(re.findall(r'name="(txn_id|csrf_token)" value="([^"]*)"', page.text))
+        approved = await web.post("/consent", data=fields | {"action": "approve"})
+        assert approved.status_code == 302
+        github = urlsplit(approved.headers["location"])
+        assert github.netloc == "github.com"
+        assert parse_qs(github.query)["redirect_uri"] == [f"{PREFIXED_URL}/auth/callback"]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Host": "evil.example"},
+        {"Host": "car.example.ts.net.evil.example"},
+        {"Host": "192.0.2.7"},  # FastMCP matches host names only, and always admits loopback
+        {"Origin": "https://evil.example"},
+    ],
+)
+async def test_a_request_with_a_foreign_host_or_origin_is_refused(app, controller, headers):
+    async with serving(app) as web:
+        reply = await web.post(
+            "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=headers
+        )
+    assert reply.status_code in (400, 403, 421), reply.status_code
+    assert controller.calls == []
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Host": "127.0.0.1:8765"},
+        {"Host": "localhost:8765"},
+        {"Origin": "https://car.example.ts.net"},
+    ],
+)
+async def test_the_public_host_loopback_and_own_origin_reach_sign_in(app, headers):
+    async with serving(app) as web:
+        reply = await web.post(
+            "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=headers
+        )
+    assert reply.status_code == 401  # past the host rules, stopped at sign-in

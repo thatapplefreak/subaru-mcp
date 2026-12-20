@@ -59,7 +59,7 @@ class Settings:
     enable_unlock: bool = False
     command_cooldown: timedelta = DEFAULT_COMMAND_COOLDOWN
     command_daily_cap: int = DEFAULT_COMMAND_DAILY_CAP
-    base_url: str | None = None  # public https URL of the tunnel, for HTTP mode
+    base_url: str | None = None  # public https URL, without the final /mcp, for HTTP mode
     http_port: int = DEFAULT_HTTP_PORT
     github_login: str | None = None
     github_user_id: int | None = None

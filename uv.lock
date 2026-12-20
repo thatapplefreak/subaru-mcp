@@ -1695,6 +1695,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },
     { name = "meross-iot" },
+    { name = "pydantic" },
     { name = "subarulink" },
 ]
 
@@ -1709,6 +1710,7 @@ dev = [
 requires-dist = [
     { name = "fastmcp", specifier = ">=4.2.6" },
     { name = "meross-iot", specifier = ">=0.4.10.4,<0.4.11" },
+    { name = "pydantic", specifier = ">=2" },
     { name = "subarulink", specifier = ">=0.7.21,<0.8" },
 ]
 

@@ -24,6 +24,7 @@ This file is the standing brief for AI coding assistants working in this reposit
 - **Never expose the server without auth.** It can unlock a car.
 - OAuth 2.1 for MCP clients, through an OAuth proxy to GitHub that allows only the one configured GitHub account, matched by numeric ID and login.
 - Bind the app to localhost; only the tunnel faces the internet.
+- The base URL may carry a path prefix, for a reverse proxy that shares one host name between servers and strips the prefix before forwarding (README, "Sharing one host name"). The address clients use is the base URL plus `/mcp`.
 
 ## Secrets
 
