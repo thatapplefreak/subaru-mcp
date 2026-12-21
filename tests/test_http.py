@@ -12,6 +12,7 @@ import httpx2
 import pytest
 from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.providers.github import GitHubTokenVerifier
+from fastmcp.server.auth.redirect_validation import validate_redirect_uri
 
 from subaru_mcp import errors, http
 from subaru_mcp.config import HTTP_HOST, Settings
@@ -264,43 +265,142 @@ def registration(redirect_uri: str) -> dict:
     }
 
 
-@pytest.mark.parametrize(
-    "redirect_uri",
-    [
-        "https://claude.ai/api/mcp/auth_callback",
-        "https://claude.com/api/mcp/auth_callback",
-        "http://localhost:3118/callback",
-        "http://127.0.0.1:51234/callback",
-    ],
-)
-async def test_claude_clients_can_register(app, redirect_uri):
-    async with serving(app) as web:
-        assert (await web.post("/register", json=registration(redirect_uri))).status_code == 201
+# --- the built-in callbacks, one array for every platform -----------------------------------
 
-
-@pytest.mark.parametrize(
-    "redirect_uri",
-    [
-        "https://evil.example/cb",
-        "https://claude.ai.evil.example/api/mcp/auth_callback",
-        "http://localhost@evil.example/callback",
-        "http://localhost.evil.example/callback",
-        "https://claude.ai/some/other/path",
-    ],
-)
-async def test_a_client_that_would_send_tokens_elsewhere_cannot_register(app, redirect_uri):
-    async with serving(app) as web:
-        reply = await web.post("/register", json=registration(redirect_uri))
-        assert reply.status_code == 400
-        assert reply.json()["error"] == "invalid_redirect_uri"
-
-
-# --- other clients ------------------------------------------------------------------------
-
-GROKBOT_CALLBACKS = [
+# One real-looking address for each entry of the default list. A `*` becomes a port or an id.
+DEFAULT_CALLBACKS = [
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://claude.com/api/mcp/auth_callback",
+    "http://localhost:3118/callback",
+    "http://127.0.0.1:51234/callback",
+    "https://grok.com/connectors-oauth-exchange-code/",
     "https://www.cursor.com/agents/mcp/oauth/callback",
     "cursor://anysphere.cursor-mcp/oauth/callback",
+    "https://chatgpt.com/connector_platform_oauth_redirect",
+    "https://chatgpt.com/connector/oauth/abc123",
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "http://localhost:40123/oauth/callback",
+    "https://agent.meta.ai/api/hatch/oauth/callback",
 ]
+
+NEAR_MISSES = [
+    # another host, a look-alike, a suffix, a sub-domain, the sandbox and test relays
+    "https://evil.example/api/mcp/auth_callback",
+    "https://claude.ai.evil.example/api/mcp/auth_callback",
+    "https://evilclaude.ai/api/mcp/auth_callback",
+    "https://grok.com.evil.example/connectors-oauth-exchange-code/",
+    "https://x.grok.com/connectors-oauth-exchange-code/",
+    "https://cursor.com/agents/mcp/oauth/callback",
+    "https://www.cursor.com.evil.example/agents/mcp/oauth/callback",
+    "https://evil.chatgpt.com/connector/oauth/abc123",
+    "https://chatgpt.com.evil.example/connector/oauth/abc123",
+    "https://oauth-redirect-sandbox.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://oauth-redirect-test.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://other.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://muse.ai/api/hatch/oauth/callback",
+    "https://meta.ai/api/hatch/oauth/callback",
+    "https://evil.agent.meta.ai/api/hatch/oauth/callback",
+    "https://agent.meta.ai.evil.example/api/hatch/oauth/callback",
+    "cursor://evil/oauth/callback",
+    "cursor://anysphere.cursor-mcp.evil/oauth/callback",
+    "grokbot://mcp/oauth/callback",  # the retired callback stays refused
+    # credentials in front of the host, either way round
+    "https://evil.example@chatgpt.com/connector/oauth/abc123",
+    "https://chatgpt.com@evil.example/connector/oauth/abc123",
+    "https://grok.com:pw@evil.example/connectors-oauth-exchange-code/",
+    "http://localhost@evil.example/oauth/callback",
+    "http://127.0.0.1:3000@evil.example/callback",
+    "https://chatgpt.com\\@evil.example/connector/oauth/abc123",
+    # the wrong scheme or port
+    "http://chatgpt.com/connector_platform_oauth_redirect",
+    "http://grok.com/connectors-oauth-exchange-code/",
+    "http://agent.meta.ai/api/hatch/oauth/callback",
+    "http://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://localhost:3000/callback",
+    "https://127.0.0.1:3000/oauth/callback",
+    "https://chatgpt.com:8443/connector_platform_oauth_redirect",
+    "https://agent.meta.ai:8443/api/hatch/oauth/callback",
+    # extra or missing path
+    "https://claude.ai/api/mcp/auth_callback/x",
+    "https://grok.com/connectors-oauth-exchange-code",
+    "https://grok.com/connectors-oauth-exchange-code/x",
+    "https://chatgpt.com/connector_platform_oauth_redirect/",
+    "https://chatgpt.com/connector_platform_oauth_redirect/x",
+    "https://chatgpt.com/connector/oauth",
+    "https://chatgpt.com/connector/oauthx/abc123",
+    "https://chatgpt.com/connector/abc123",
+    "https://chatgpt.com/other/oauth/abc123",
+    "https://oauth-redirect.googleusercontent.com/r",
+    "https://oauth-redirect.googleusercontent.com/rx/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://oauth-redirect.googleusercontent.com/b/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://oauth-redirect.googleusercontent.com/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    # the relay is Google's for every developer's project; only the connector prefix is allowed
+    "https://oauth-redirect.googleusercontent.com/r/any-developers-project",
+    "https://oauth-redirect.googleusercontent.com/r/",
+    "https://oauth-redirect.googleusercontent.com/a/com.example.app",
+    "https://oauth-redirect.googleusercontent.com/a/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    # without the final hyphen
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp",
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_customXmcp-abc",
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-abc/../../evil",
+    # Gemini CLI builds localhost only
+    "http://127.0.0.1:40123/oauth/callback",
+    # an exact entry takes no query
+    "https://claude.ai/api/mcp/auth_callback?x=1",
+    "https://grok.com/connectors-oauth-exchange-code/?x=1",
+    "https://agent.meta.ai/api/hatch/oauth/callback/x",
+    "https://agent.meta.ai/api/hatch/oauth",
+    "cursor://anysphere.cursor-mcp/oauth/callback/x",
+    "http://localhost:3000/oauth/callback/x",
+    "http://localhost:3000/oauth/callbackx",
+    "http://localhost:3000/oauth",
+    "http://localhost:3000/",
+    # climbing out of a prefix, spelled every way
+    "https://chatgpt.com/connector/oauth/../../evil",
+    "https://chatgpt.com/connector/oauth/%2e%2e/%2e%2e/evil",
+    "https://chatgpt.com/connector/oauth/.%2E/evil",
+    "https://chatgpt.com/connector/oauth/abc123/%2e%2e%2f%2e%2e%2fevil",
+    "https://chatgpt.com/connector/oauth/abc123\\..\\..\\evil",
+    "https://oauth-redirect.googleusercontent.com/r/../evil",
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-%2e%2e/%2e%2e/evil",
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-abc\\..\\..\\evil",
+    "http://localhost:3000/oauth/../oauth/callback/../../evil",
+    # a fragment is never part of a callback
+    "https://chatgpt.com/connector/oauth/abc123#frag",
+    "https://chatgpt.com/connector_platform_oauth_redirect#frag",
+    "http://localhost:3000/oauth/callback#frag",
+    # the unsafe schemes
+    "javascript:alert(1)",
+    "data:text/html,x",
+    "file:///etc/passwd",
+]
+
+
+async def start_authorize(web, client_id, callback):
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(b"v" * 43).digest()).rstrip(b"=")
+    return await web.get(
+        "/authorize",
+        params={
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": callback,
+            "code_challenge": challenge.decode(),
+            "code_challenge_method": "S256",
+            "state": "made-up-state",
+        },
+    )
+
+
+# A dot-segment that resolves to an allowed address is resolved by the sign-in library
+# before it checks. What is stored, and what sign-in then returns to, is the resolved
+# address: still the allowed one.
+REWRITTEN = {
+    "http://localhost:3000/x/../callback": "http://localhost:3000/callback",
+    "https://claude.ai/api/mcp/../mcp/auth_callback": "https://claude.ai/api/mcp/auth_callback",
+    "https://chatgpt.com/connector/oauth/abc123/..": "https://chatgpt.com/connector/oauth/",
+    "https://chatgpt.com/connector/oauth/abc123/%2e%2e": "https://chatgpt.com/connector/oauth/",
+}
 
 
 def app_for(car, settings):
@@ -308,42 +408,114 @@ def app_for(car, settings):
     return http.http_app(build_server(car, None, auth), settings)
 
 
-@pytest.mark.parametrize("redirect_uri", GROKBOT_CALLBACKS)
-async def test_grokbot_cannot_register_by_default(app, redirect_uri):
+def test_every_default_callback_has_a_test_address():
+    for pattern in http.DEFAULT_REDIRECT_URIS:
+        assert any(validate_redirect_uri(address, [pattern]) for address in DEFAULT_CALLBACKS), (
+            pattern
+        )
+
+
+def test_no_default_callback_has_a_wildcard_in_its_host_or_scheme():
+    for uri in http.DEFAULT_REDIRECT_URIS:
+        scheme, _, rest = uri.partition("://")
+        host = rest.split("/")[0]
+        assert "*" not in scheme, uri
+        assert "*" not in host.rsplit(":", 1)[0], uri  # only a port may be a wildcard
+        if "*" in host:
+            assert host.endswith(":*") and host.split(":")[0] in ("localhost", "127.0.0.1"), uri
+        assert scheme != "http" or host.startswith(("localhost:", "127.0.0.1:")), uri
+
+
+@pytest.mark.parametrize("redirect_uri", DEFAULT_CALLBACKS)
+async def test_every_default_callback_can_register(app, redirect_uri):
+    async with serving(app) as web:
+        assert (await web.post("/register", json=registration(redirect_uri))).status_code == 201
+
+
+@pytest.mark.parametrize("redirect_uri", NEAR_MISSES)
+async def test_a_near_miss_cannot_register(app, redirect_uri):
     async with serving(app) as web:
         reply = await web.post("/register", json=registration(redirect_uri))
-    assert reply.status_code == 400
+    assert reply.status_code == 400, redirect_uri
+    assert reply.json()["error"] == "invalid_redirect_uri"
 
 
-async def test_grokbot_can_register_once_enabled_and_claude_still_can(car, http_settings):
-    enabled = dataclasses.replace(http_settings, allow_grokbot=True)
-    async with serving(app_for(car, enabled)) as web:
-        for uri in [*GROKBOT_CALLBACKS, "https://claude.ai/api/mcp/auth_callback"]:
+@pytest.mark.parametrize(("spelled", "stored"), REWRITTEN.items())
+async def test_a_dot_segment_is_resolved_before_it_is_stored(app, spelled, stored):
+    async with serving(app) as web:
+        reply = await web.post("/register", json=registration(spelled))
+        assert reply.status_code == 201
+        assert [str(uri) for uri in reply.json()["redirect_uris"]] == [stored]
+        assert validate_redirect_uri(stored, http.DEFAULT_REDIRECT_URIS)
+
+
+@pytest.mark.parametrize("redirect_uri", NEAR_MISSES)
+async def test_a_near_miss_is_refused_when_sign_in_starts_too(app, redirect_uri):
+    """The library checks again at /authorize. With an allow-list set it checks the whole
+    list, not the client's own registration."""
+    async with serving(app) as web:
+        client_id = (await web.post("/register", json=registration(DEFAULT_CALLBACKS[0]))).json()[
+            "client_id"
+        ]
+        started = await start_authorize(web, client_id, redirect_uri)
+    assert started.status_code == 400, redirect_uri
+    assert "/consent" not in started.headers.get("location", "")
+
+
+async def test_grok_bots_three_callbacks_register_in_one_request(app):
+    body = registration("x") | {
+        "redirect_uris": [
+            "cursor://anysphere.cursor-mcp/oauth/callback",
+            "https://www.cursor.com/agents/mcp/oauth/callback",
+            "http://localhost:8787/callback",
+        ]
+    }
+    async with serving(app) as web:
+        reply = await web.post("/register", json=body)
+    assert reply.status_code == 201, reply.text
+
+
+@pytest.mark.parametrize("redirect_uri", DEFAULT_CALLBACKS)
+async def test_sign_in_starts_for_every_default_callback(app, redirect_uri):
+    async with serving(app) as web:
+        client_id = (await web.post("/register", json=registration(redirect_uri))).json()[
+            "client_id"
+        ]
+        started = await start_authorize(web, client_id, redirect_uri)
+    assert started.status_code == 302, redirect_uri
+    assert started.headers["location"].startswith(f"{BASE_URL}/consent?")
+
+
+async def test_the_old_grok_bot_setting_is_ignored_and_the_server_still_starts(car, http_settings):
+    """Live env files may still set it: it must not stop the server or change the list."""
+    env = {"SUBARU_MCP_ALLOW_GROKBOT": "true", "SUBARU_MCP_EXTRA_REDIRECT_URIS": ""}
+    parsed = Settings.from_env(env)
+    assert not hasattr(parsed, "allow_grokbot")
+    settings = dataclasses.replace(http_settings, extra_redirect_uris=parsed.extra_redirect_uris)
+    http.validate_http_settings(settings)
+    assert http.allowed_redirect_uris(settings) == http.DEFAULT_REDIRECT_URIS
+    async with serving(app_for(car, settings)) as web:
+        for uri in DEFAULT_CALLBACKS:
             assert (await web.post("/register", json=registration(uri))).status_code == 201, uri
-        for uri in (
-            "https://www.cursor.com/agents/mcp/oauth/callback/x",
-            "https://cursor.com.evil.example/agents/mcp/oauth/callback",
-            "cursor://evil/oauth/callback",
-            "grokbot://mcp/oauth/callback",  # the retired callback stays refused
-        ):
-            assert (await web.post("/register", json=registration(uri))).status_code == 400, uri
-        # Enabling a client changes where sign-in may return, not who may sign in.
         assert (await web.post("/mcp", json={})).status_code == 401
 
 
-def test_grokbot_flag_needs_the_literal_word_true():
-    assert Settings.from_env({}).allow_grokbot is False
-    assert Settings.from_env({"SUBARU_MCP_ALLOW_GROKBOT": "yes"}).allow_grokbot is False
-    assert Settings.from_env({"SUBARU_MCP_ALLOW_GROKBOT": "true"}).allow_grokbot is True
+async def test_the_built_in_callbacks_do_not_change_who_may_sign_in(app):
+    async with serving(app) as web:
+        for uri in DEFAULT_CALLBACKS:
+            assert (await web.post("/register", json=registration(uri))).status_code == 201
+        assert (await web.post("/mcp", json={})).status_code == 401
 
 
-async def test_an_extra_callback_can_be_added_by_configuration(car, http_settings):
+async def test_an_extra_callback_adds_to_the_defaults(car, http_settings):
     extra = "https://assistant.example/mcp/oauth/callback"
     settings = dataclasses.replace(http_settings, extra_redirect_uris=(extra,))
+    assert http.allowed_redirect_uris(settings) == [*http.DEFAULT_REDIRECT_URIS, extra]
     async with serving(app_for(car, settings)) as web:
         assert (await web.post("/register", json=registration(extra))).status_code == 201
-        other = "https://assistant.example/somewhere/else"
-        assert (await web.post("/register", json=registration(other))).status_code == 400
+        for uri in ("https://assistant.example/somewhere/else", *DEFAULT_CALLBACKS):
+            expected = 201 if uri in DEFAULT_CALLBACKS else 400
+            assert (await web.post("/register", json=registration(uri))).status_code == expected
 
 
 @pytest.mark.parametrize(

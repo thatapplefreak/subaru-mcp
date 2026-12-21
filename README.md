@@ -30,7 +30,7 @@ Companion+ plan).
 
 | | |
 |---|---|
-| Run live | Every read tool, `refresh_status`, `remote_start` and `remote_stop` (both confirmed by the car). HTTP mode through Tailscale Funnel, from the Claude apps and from Grok Bot, alone on its host name and under a path prefix behind a reverse proxy. |
+| Run live | Every read tool, `refresh_status`, `remote_start` and `remote_stop` (both confirmed by the car). HTTP mode through Tailscale Funnel, from the Claude apps and from Grok Bot (the only two platforms run against this server), alone on its host name and under a path prefix behind a reverse proxy. |
 | Mocks only so far | `lock`, `unlock`, `horn`, `lights`, `save_climate_preset`, `delete_climate_preset`. `locate` uses the same wake as `refresh_status` but has not been called live. |
 | Untested | Any other model, year or country. Other cars `subarulink` supports should work for reads. Electric-vehicle charging is not exposed. |
 
@@ -124,8 +124,22 @@ OAuth app secrets are all present.
 
 **Who gets in.** One GitHub account, matched by numeric ID *and* login, checked
 at sign-in and again on every request. A signed-in client can only be sent back
-to an address on a fixed list (Claude's callback URLs and loopback ports by
-default), so a crafted sign-in link cannot deliver a token elsewhere.
+to an address on a fixed list: the built-in callbacks of the major agent platforms
+(see [Clients](#clients)), plus any you add. A crafted sign-in link cannot deliver a
+token elsewhere.
+
+**Only approve a sign-in you started.** Anyone on the internet can start a sign-in:
+the host name is public, MCP clients register themselves, and the callback addresses
+on the list are shared by every user of that platform (ChatGPT's and Gemini's carry an
+id the platform assigns). The list covers many platforms, so a
+link can come from any of them. If someone sends you a link to this server's consent
+page and you approve it, their client gets every tool this server has enabled, which
+can include the car's controls and the garage door. The page is on your own host, shows
+the client's real callback address, and shows whatever client name the sender chose, so
+it looks genuine. Approve one only when you opened it yourself, from your own client,
+moments before. Nothing in the server enforces this. If you approved one you are unsure
+of, stop the service, delete `~/.local/state/subaru-mcp/oauth_signing_key` and the
+`oauth` directory beside it, and start it again: every client then has to sign in again.
 
 Settings go in `~/.config/subaru-mcp/server.env`, copied from
 [`deploy/server.env.example`](deploy/server.env.example). No secrets belong there.
@@ -249,24 +263,56 @@ tailscale funnel --bg --https=443 8764
 > new address and signed in: the log shows the GitHub sign-in and approval, a token
 > issued, and their requests accepted.
 
-#### Other clients (Grok Bot and others)
+#### Clients
 
-Who may sign in never changes: the one GitHub account. What differs per client
-is the address sign-in returns to, and only listed addresses are accepted.
+Who may sign in never changes: the one GitHub account. What differs per client is the
+address sign-in returns to. These are on by default, with no setting:
+
+| Client | Callback addresses built in | Source | Run against this server |
+|---|---|---|---|
+| Claude (apps, Cowork) | `https://claude.ai/api/mcp/auth_callback`, and `https://claude.com/api/mcp/auth_callback` (announced, no longer on Claude's page) | Claude's connector documentation | Yes |
+| Claude Code | `http://localhost:<port>/callback`, `http://127.0.0.1:<port>/callback`, any port | Claude's connector documentation | No |
+| Grok Bot | `https://www.cursor.com/agents/mcp/oauth/callback`, `cursor://anysphere.cursor-mcp/oauth/callback` | Grok Build documentation; Grok Bot forum threads | Yes |
+| Cursor, Grok Build desktop | The same two, and `http://localhost:8787/callback` (covered by the loopback entry above) | Grok Build documentation. Cursor forum threads from September and October 2026 report Grok Bot registering all three in one request ([171877](https://forum.cursor.com/t/grok-bot-custom-mcp-oauth-fails-before-sign-in-redirect-uri-not-allowed/171877), [171867](https://forum.cursor.com/t/mcp-oauth-redirect-uri-mismatch-in-cursor-desktop/171867)) | No |
+| Grok (grok.com custom connector) | `https://grok.com/connectors-oauth-exchange-code/` | Operator reports only: xAI documents none | No |
+| ChatGPT | `https://chatgpt.com/connector_platform_oauth_redirect`, and `https://chatgpt.com/connector/oauth/<id>`, one id per connector (ChatGPT assigns the id; OpenAI does not describe it) | OpenAI's Apps SDK authentication documentation | No |
+| Gemini app | `https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<id>` | Operator reports only ([177327](https://discuss.ai.google.dev/t/gemini-spark-custom-mcp-oauth-stops-after-302-callback-and-never-calls-token/177327), [186405](https://discuss.ai.google.dev/t/gemini-app-spark-custom-apps-mcp-oauth-never-exchanges-the-code-cannot-complete-request-on-oauth-redirect-googleusercontent-com/186405), [Square](https://developer.squareup.com/forums/t/mcp-allowlist-request-google-gemini-spark/27902)) | No |
+| Gemini CLI | `http://localhost:<port>/oauth/callback`, any port (its source builds `localhost` only) | Gemini CLI documentation and source | No |
+| Muse (Meta) | `https://agent.meta.ai/api/hatch/oauth/callback` | Operator reports only: Meta publishes none | No |
+
+"Run against this server: No" means the address is built in from documentation or
+reports and nobody has signed in with that client here yet. If one fails, the sign-in
+page says which callback it sent: put it in `SUBARU_MCP_EXTRA_REDIRECT_URIS` and open an issue.
+
+Left out on purpose: Gemini Enterprise and Gemini Team (their address,
+`https://vertexaisearch.cloud.google.com/oauth-redirect`, is for a client the
+administrator registers by hand, and this server only registers clients itself);
+`https://muse.ai/...` (another company's host, named by two reports only);
+`https://console.x.ai/connectors-oauth-exchange-code/` ([a single report](https://developer.squareup.com/forums/t/mcp-allow-request-grok/28038)); and the rest
+of Google's relay, `/r/<any project>` and `/a/<id>` (Google's general account-linking
+relay, which hands the code to whichever project owns the id, so allowing it would let
+any developer receive it). Only the `user_bound_custom-mcp-` prefix is allowed: a Google
+Cloud project ID cannot contain an underscore
+([Google's rules](https://docs.cloud.google.com/resource-manager/docs/creating-managing-projects)),
+so no developer's project can start with it.
+
+Some of these are shared by every user of that platform, and the ones with an id are
+per connector (the platform assigns the id, not the user). That is why the "Only
+approve a sign-in you started" rule above matters more with this list than with Claude alone.
 
 | Setting (in `server.env`) | Effect |
 |---|---|
-| `SUBARU_MCP_ALLOW_GROKBOT=true` | Accepts Grok Bot's two callback addresses. |
-| `SUBARU_MCP_EXTRA_REDIRECT_URIS=` | Exact callback URLs for any other client, comma-separated. Wildcards, credentials and non-local `http` are refused at start. |
+| `SUBARU_MCP_EXTRA_REDIRECT_URIS=` | Exact callback URLs, comma-separated, added to the built-in ones (nothing removes a built-in one). Wildcards, credentials and non-local `http` are refused at start. |
 
-Restart the service after changing either.
+An old `SUBARU_MCP_ALLOW_GROKBOT` line in `server.env` is ignored: Grok Bot's callbacks
+are always on now. Restart the service after changing `server.env`.
 
 Grok Bot: add a custom MCP server with the same URL, `<base URL>/mcp`, then sign
 in with GitHub when it asks. Three things to know:
 
-- xAI publishes no list of Grok Bot's callback addresses. The two used here come
-  from Grok Bot forum threads. If sign-in is refused with a "redirect URI is not
-  allowed" message, put the address from that message in
+- xAI's documentation names the web callback for Grok Bot's relatives (Grok Build);
+  the other comes from Grok Bot forum threads. If sign-in is refused with a "redirect
+  URI is not allowed" message, put the address from that message in
   `SUBARU_MCP_EXTRA_REDIRECT_URIS`.
 - Finish the sign-in within about 15 minutes of starting it, or Grok Bot rejects
   the result as expired.

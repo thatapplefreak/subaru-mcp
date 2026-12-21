@@ -14,7 +14,12 @@ an issue or a pull request. Redact logs before pasting them.
 ## What counts
 
 - Reaching any tool over HTTP without signing in as the allowed GitHub account.
-- A sign-in that can be completed to an address that is not on the redirect list.
+- A sign-in that can be completed to an address that is not on the redirect list. The
+  list is the built-in callbacks of Claude, Grok, Grok Bot and Cursor, ChatGPT, Gemini
+  and Muse (README, "Clients") plus `SUBARU_MCP_EXTRA_REDIRECT_URIS`. A built-in
+  address that turns out to be wrong, or to let one user of a platform receive another
+  user's code, counts. The Gemini entry is from operator reports only. Only Claude
+  and Grok Bot have been run against the server.
 - A secret, the VIN, a token or a cookie appearing in a tool result, an error
   message or a log line.
 - A control tool being visible or callable while its flag is off.

@@ -63,7 +63,6 @@ class Settings:
     http_port: int = DEFAULT_HTTP_PORT
     github_login: str | None = None
     github_user_id: int | None = None
-    allow_grokbot: bool = False
     extra_redirect_uris: tuple[str, ...] = ()
 
     @classmethod
@@ -100,7 +99,6 @@ class Settings:
             http_port=int_setting(env, "SUBARU_MCP_PORT", DEFAULT_HTTP_PORT, 1024),
             github_login=(env.get("SUBARU_MCP_GITHUB_LOGIN") or "").strip() or None,
             github_user_id=int_setting(env, "SUBARU_MCP_GITHUB_USER_ID", 0, 0) or None,
-            allow_grokbot=flag(env, "SUBARU_MCP_ALLOW_GROKBOT"),
             extra_redirect_uris=tuple(
                 item.strip()
                 for item in env.get("SUBARU_MCP_EXTRA_REDIRECT_URIS", "").split(",")

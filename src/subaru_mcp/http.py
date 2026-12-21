@@ -1,4 +1,4 @@
-"""Streamable HTTP with GitHub sign-in, for the Claude apps.
+"""Streamable HTTP with GitHub sign-in, for the Claude apps and other agent platforms.
 
 The server listens on loopback only; a tunnel (Tailscale Funnel) carries public
 HTTPS to it, directly or through a reverse proxy that serves it under a path prefix.
@@ -46,20 +46,51 @@ OAUTH_KEYS = (ENV_GITHUB_CLIENT_ID, ENV_GITHUB_CLIENT_SECRET)
 GITHUB_SCOPES = ["read:user"]
 
 # Where a signed-in client may be sent back to. Anything else is refused, so a
-# crafted sign-in link cannot deliver a token to someone else's server.
-# Source: claude.com/docs/connectors/building/authentication (read 2026-12-03).
-CLAUDE_REDIRECT_URIS = [
-    "https://claude.ai/api/mcp/auth_callback",  # Claude web, desktop, mobile
-    "https://claude.com/api/mcp/auth_callback",  # announced future home of the same
+# crafted sign-in link cannot deliver a token to someone else's server. Every entry
+# is on by default; SUBARU_MCP_EXTRA_REDIRECT_URIS adds to the list and nothing removes
+# from it. Scheme and host are always exact. A `*` stands for a port on loopback, or for
+# the id that a platform puts in the path of one connector's callback; the sign-in
+# library lets it cross `/` too, so keep each one after a fixed prefix.
+# Dates are when the source was read. Only Claude and Grok Bot have been run against
+# this server. The rest come from documentation or operator reports and are untested.
+DEFAULT_REDIRECT_URIS = [
+    # Claude: claude.com/docs/connectors/building/authentication (2026-12-20).
+    "https://claude.ai/api/mcp/auth_callback",  # web, desktop, mobile, Cowork
+    "https://claude.com/api/mcp/auth_callback",  # announced future home; no longer on that page
     "http://localhost:*/callback",  # Claude Code, loopback on any port
-    "http://127.0.0.1:*/callback",
-]
-# xAI's Grok Bot. Only with SUBARU_MCP_ALLOW_GROKBOT=true. xAI publishes no list;
-# these two come from Grok Bot forum threads (read 2026-12-03), where they are the
-# values operators were told to allow. Its older grokbot:// callback is no longer sent.
-GROKBOT_REDIRECT_URIS = [
+    "http://127.0.0.1:*/callback",  # (also covers the Grok Build desktop app, port 8787)
+    # Grok custom connectors on grok.com. xAI publishes nothing; this is the address
+    # operators saw Grok send (github.com/dinglebear-ai/unraid issue 390, and two
+    # other servers' reports, read 2026-12-20). Exact, with the final slash.
+    "https://grok.com/connectors-oauth-exchange-code/",
+    # Grok Bot and Cursor: docs.grok.com/build/agents-window/mcp (2026-12-20) gives the
+    # first for the web. Cursor forum threads from September and October 2026 report
+    # Grok Bot registering these two and http://localhost:8787/callback (covered by
+    # the Claude loopback entry) in one request: forum.cursor.com/t/171877 and
+    # forum.cursor.com/t/171867 (read 2026-12-20). The second is the older desktop
+    # callback.
     "https://www.cursor.com/agents/mcp/oauth/callback",
     "cursor://anysphere.cursor-mcp/oauth/callback",
+    # ChatGPT: developers.openai.com/apps-sdk/build/auth (2026-12-20). The first is the
+    # shared callback; the second is one for a single connector, which ends in an id
+    # that ChatGPT assigns. OpenAI does not describe the id.
+    "https://chatgpt.com/connector_platform_oauth_redirect",
+    "https://chatgpt.com/connector/oauth/*",
+    # Gemini app, operator reports only. Google's guide lists the relay
+    # oauth-redirect.googleusercontent.com/r/<id> for any developer's project, so
+    # only the prefix that operators report for Gemini custom connectors is allowed
+    # (discuss.ai.google.dev threads 177327 and 186405, and a Square forum post,
+    # read 2026-12-20). A Google Cloud project ID cannot contain an underscore
+    # (docs.cloud.google.com/resource-manager/docs/creating-managing-projects), so no
+    # project's id can start with this.
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-*",
+    # Gemini CLI: geminicli.com/docs/tools/mcp-server and its source (2026-12-20); the
+    # source builds localhost only.
+    "http://localhost:*/oauth/callback",
+    # Muse (Meta). Meta publishes no address. This is the one that at least five
+    # servers' issue threads report Muse sends (read 2026-12-20). Not muse.ai: that
+    # name belongs to another company and only two reports use it.
+    "https://agent.meta.ai/api/hatch/oauth/callback",
 ]
 
 
@@ -120,9 +151,7 @@ def _extra_redirect_problem(uri: str) -> str | None:
 
 
 def allowed_redirect_uris(settings: Settings) -> list[str]:
-    allowed = list(CLAUDE_REDIRECT_URIS)
-    if settings.allow_grokbot:
-        allowed += GROKBOT_REDIRECT_URIS
+    allowed = list(DEFAULT_REDIRECT_URIS)
     allowed += [uri for uri in settings.extra_redirect_uris if uri not in allowed]
     return allowed
 
@@ -307,8 +336,9 @@ def run_http(server: FastMCP, settings: Settings) -> None:
         settings.base_url,
     )
     _LOGGER.info(
-        "Sign-in may return to: Claude%s%s",
-        ", Grok Bot" if settings.allow_grokbot else "",
+        "Sign-in may return to %d built-in callbacks (Claude, Grok, Grok Bot and Cursor, "
+        "ChatGPT, Gemini, Muse)%s",
+        len(DEFAULT_REDIRECT_URIS),
         f", plus {len(settings.extra_redirect_uris)} extra" if settings.extra_redirect_uris else "",
     )
     server.run(
