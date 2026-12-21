@@ -278,7 +278,12 @@ DEFAULT_CALLBACKS = [
     "cursor://anysphere.cursor-mcp/oauth/callback",
     "https://chatgpt.com/connector_platform_oauth_redirect",
     "https://chatgpt.com/connector/oauth/abc123",
-    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-100000000000000000001-mcp_example_com",
+    "https://oauth-redirect.googleusercontent.com/a/user_bound_custom-mcp-0123456789abcdef01234567",
+    "https://oauth-redirect-sandbox.googleusercontent.com/r/user_bound_custom-mcp-0123456789abcdef01234567",
+    "https://oauth-redirect-sandbox.googleusercontent.com/a/user_bound_custom-mcp-0123456789abcdef01234567",
+    "https://oauth-redirect-test.googleusercontent.com/r/user_bound_custom-mcp-0123456789abcdef01234567",
+    "https://oauth-redirect-test.googleusercontent.com/a/user_bound_custom-mcp-0123456789abcdef01234567",
     "http://localhost:40123/oauth/callback",
     "https://agent.meta.ai/api/hatch/oauth/callback",
 ]
@@ -294,10 +299,9 @@ NEAR_MISSES = [
     "https://www.cursor.com.evil.example/agents/mcp/oauth/callback",
     "https://evil.chatgpt.com/connector/oauth/abc123",
     "https://chatgpt.com.evil.example/connector/oauth/abc123",
-    "https://oauth-redirect-sandbox.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
-    "https://oauth-redirect-test.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
-    "https://googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
-    "https://other.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://oauth-redirect-staging.googleusercontent.com/r/user_bound_custom-mcp-100000000000000000001-mcp_example_com",
+    "https://googleusercontent.com/r/user_bound_custom-mcp-100000000000000000001-mcp_example_com",
+    "https://other.googleusercontent.com/r/user_bound_custom-mcp-100000000000000000001-mcp_example_com",
     "https://muse.ai/api/hatch/oauth/callback",
     "https://meta.ai/api/hatch/oauth/callback",
     "https://evil.agent.meta.ai/api/hatch/oauth/callback",
@@ -316,7 +320,7 @@ NEAR_MISSES = [
     "http://chatgpt.com/connector_platform_oauth_redirect",
     "http://grok.com/connectors-oauth-exchange-code/",
     "http://agent.meta.ai/api/hatch/oauth/callback",
-    "http://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "http://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-100000000000000000001-mcp_example_com",
     "https://localhost:3000/callback",
     "https://127.0.0.1:3000/oauth/callback",
     "https://chatgpt.com:8443/connector_platform_oauth_redirect",
@@ -332,14 +336,17 @@ NEAR_MISSES = [
     "https://chatgpt.com/connector/abc123",
     "https://chatgpt.com/other/oauth/abc123",
     "https://oauth-redirect.googleusercontent.com/r",
-    "https://oauth-redirect.googleusercontent.com/rx/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
-    "https://oauth-redirect.googleusercontent.com/b/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
-    "https://oauth-redirect.googleusercontent.com/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://oauth-redirect.googleusercontent.com/rx/user_bound_custom-mcp-100000000000000000001-mcp_example_com",
+    "https://oauth-redirect.googleusercontent.com/b/user_bound_custom-mcp-100000000000000000001-mcp_example_com",
+    "https://oauth-redirect.googleusercontent.com/user_bound_custom-mcp-100000000000000000001-mcp_example_com",
     # the relay is Google's for every developer's project; only the connector prefix is allowed
     "https://oauth-redirect.googleusercontent.com/r/any-developers-project",
     "https://oauth-redirect.googleusercontent.com/r/",
     "https://oauth-redirect.googleusercontent.com/a/com.example.app",
-    "https://oauth-redirect.googleusercontent.com/a/user_bound_custom-mcp-107303354335300565420-mcp_example_com",
+    "https://oauth-redirect-sandbox.googleusercontent.com/r/any-developers-project",
+    "https://oauth-redirect-test.googleusercontent.com/r/any-developers-project",
+    "https://oauth-redirect-sandbox.googleusercontent.com/a/com.example.app",
+    "https://oauth-redirect-test.googleusercontent.com/a/com.example.app",
     # without the final hyphen
     "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp",
     "https://oauth-redirect.googleusercontent.com/r/user_bound_customXmcp-abc",
@@ -460,6 +467,26 @@ async def test_a_near_miss_is_refused_when_sign_in_starts_too(app, redirect_uri)
         started = await start_authorize(web, client_id, redirect_uri)
     assert started.status_code == 400, redirect_uri
     assert "/consent" not in started.headers.get("location", "")
+
+
+GEMINI_CALLBACKS = [uri for uri in DEFAULT_CALLBACKS if "googleusercontent" in uri]
+
+
+async def test_geminis_six_callbacks_register_in_one_request(app):
+    """The library refuses the whole request for one address that is not on the list."""
+    assert len(GEMINI_CALLBACKS) == 6
+    async with serving(app) as web:
+        body = registration("x") | {"redirect_uris": GEMINI_CALLBACKS}
+        reply = await web.post("/register", json=body)
+        assert reply.status_code == 201, reply.text
+        started = await start_authorize(web, reply.json()["client_id"], GEMINI_CALLBACKS[0])
+        assert started.status_code == 302
+
+        body["redirect_uris"] = [
+            *GEMINI_CALLBACKS,
+            "https://oauth-redirect.googleusercontent.com/r/any-developers-project",
+        ]
+        assert (await web.post("/register", json=body)).status_code == 400
 
 
 async def test_grok_bots_three_callbacks_register_in_one_request(app):

@@ -76,14 +76,21 @@ DEFAULT_REDIRECT_URIS = [
     # that ChatGPT assigns. OpenAI does not describe the id.
     "https://chatgpt.com/connector_platform_oauth_redirect",
     "https://chatgpt.com/connector/oauth/*",
-    # Gemini app, operator reports only. Google's guide lists the relay
-    # oauth-redirect.googleusercontent.com/r/<id> for any developer's project, so
-    # only the prefix that operators report for Gemini custom connectors is allowed
-    # (discuss.ai.google.dev threads 177327 and 186405, and a Square forum post,
-    # read 2026-12-20). A Google Cloud project ID cannot contain an underscore
-    # (docs.cloud.google.com/resource-manager/docs/creating-managing-projects), so no
-    # project's id can start with this.
+    # Gemini app. It registers all six of these in one request, and a request with any
+    # address that is not on this list is refused, so none can be left out. The hosts and
+    # paths are in Google's guide (developers.google.com/connected-apps/mcp/oauth); the
+    # prefix is from operator reports only (github.com/BerriAI/litellm issue 46640 and
+    # github.com/maximhq/bifrost issue 10624 list the six, read 2026-12-20).
+    # Keep the prefix: this is Google's relay for every developer's project, and it hands
+    # the code to whoever owns the id. A Google Cloud project ID cannot contain an
+    # underscore (docs.cloud.google.com/resource-manager/docs/creating-managing-projects),
+    # so no project's id can start with this.
     "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-*",
+    "https://oauth-redirect.googleusercontent.com/a/user_bound_custom-mcp-*",
+    "https://oauth-redirect-sandbox.googleusercontent.com/r/user_bound_custom-mcp-*",
+    "https://oauth-redirect-sandbox.googleusercontent.com/a/user_bound_custom-mcp-*",
+    "https://oauth-redirect-test.googleusercontent.com/r/user_bound_custom-mcp-*",
+    "https://oauth-redirect-test.googleusercontent.com/a/user_bound_custom-mcp-*",
     # Gemini CLI: geminicli.com/docs/tools/mcp-server and its source (2026-12-20); the
     # source builds localhost only.
     "http://localhost:*/oauth/callback",

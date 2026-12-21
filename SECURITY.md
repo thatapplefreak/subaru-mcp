@@ -18,7 +18,7 @@ an issue or a pull request. Redact logs before pasting them.
   list is the built-in callbacks of Claude, Grok, Grok Bot and Cursor, ChatGPT, Gemini
   and Muse (README, "Clients") plus `SUBARU_MCP_EXTRA_REDIRECT_URIS`. A built-in
   address that turns out to be wrong, or to let one user of a platform receive another
-  user's code, counts. The Gemini entry is from operator reports only. Only Claude
+  user's code, counts. The Gemini app's are from operator reports. Only Claude
   and Grok Bot have been run against the server.
 - A secret, the VIN, a token or a cookie appearing in a tool result, an error
   message or a log line.
