@@ -30,7 +30,7 @@ Companion+ plan).
 
 | | |
 |---|---|
-| Run live | Every read tool, `refresh_status`, `remote_start` and `remote_stop` (both confirmed by the car). HTTP mode through Tailscale Funnel, from the Claude apps and from Grok Bot. |
+| Run live | Every read tool, `refresh_status`, `remote_start` and `remote_stop` (both confirmed by the car). HTTP mode through Tailscale Funnel, from the Claude apps and from Grok Bot, alone on its host name and under a path prefix behind a reverse proxy. |
 | Mocks only so far | `lock`, `unlock`, `horn`, `lights`, `save_climate_preset`, `delete_climate_preset`. `locate` uses the same wake as `refresh_status` but has not been called live. |
 | Untested | Any other model, year or country. Other cars `subarulink` supports should work for reads. Electric-vehicle charging is not exposed. |
 
@@ -241,6 +241,13 @@ replaces what port 443 forwarded to before:
 ```sh
 tailscale funnel --bg --https=443 8764
 ```
+
+> **Run on 2026-12-20**, on the owner's machine, with nginx and a second MCP server
+> under a prefix of its own. Through the public address: `401` with sign-in details
+> that carry the prefix, the three discovery addresses, and `404` at the root, for the
+> bare prefix and for a final slash. Claude and Grok Bot were then added again at the
+> new address and signed in: the log shows the GitHub sign-in and approval, a token
+> issued, and their requests accepted.
 
 #### Other clients (Grok Bot and others)
 
