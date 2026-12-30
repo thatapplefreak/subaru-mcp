@@ -19,3 +19,4 @@ def test_settings_from_env_applies_defaults_and_floors():
     assert tuned.wake_cooldown == timedelta(minutes=5)  # floored
     assert tuned.wake_daily_cap == 0
     assert str(tuned.device_id_path) == "/var/lib/x/subaru-mcp/device_id"
+    assert defaults.http_bind == "127.0.0.1"

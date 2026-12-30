@@ -1,0 +1,26 @@
+# Optional override: native Linux Docker Engine only.
+#
+#   docker compose -f compose.yaml -f compose.garage-host.yaml up -d
+#
+# Host networking lets the process share the host's LAN, which is the closest
+# match to the systemd unit for the Meross opener. It also:
+#   - ignores published ports
+#   - takes subaru-mcp off the subaru-mcp bridge, so a proxy container cannot
+#     reach it as http://subaru-mcp:8765
+#   - on Docker Desktop (this machine's engine) does not join the real LAN
+#
+# Prefer the default bridge. The LAN door path is outbound HTTP to the opener's
+# address; Docker Desktop NATs that through the host. If the LAN path fails,
+# the existing cloud path is the fallback. Byron must confirm LAN with one
+# supervised read-only garage_status after any switchover.
+#
+# With host networking, bind loopback so the port is not offered on every
+# host interface. `!reset` drops the bridge and the published port from
+# compose.yaml; host mode and a Compose network cannot be combined.
+services:
+  subaru-mcp:
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    environment:
+      SUBARU_MCP_BIND: "127.0.0.1"

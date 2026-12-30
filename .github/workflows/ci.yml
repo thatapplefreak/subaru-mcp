@@ -27,3 +27,13 @@ jobs:
       - run: uv run ruff format --check .
       # Mocks only: a fixture fails any test that opens a real network connection.
       - run: uv run pytest
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Build only: the image is not pushed from CI.
+      - run: docker build -t subaru-mcp:ci .
