@@ -16,7 +16,11 @@ from subaru_mcp.errors import CarError
 
 APP_NAME = "subaru-mcp"
 
-HTTP_HOST = "127.0.0.1"  # never configurable: only the tunnel faces the internet
+HTTP_HOST = "127.0.0.1"  # default: only the tunnel faces the internet
+# A container publishes this port on the host's loopback, or a proxy on the same
+# Docker network reaches it. Binding every interface is refused unless asked for.
+CONTAINER_HTTP_HOST = "0.0.0.0"  # noqa: S104 (container bind, published on host loopback)
+ALLOWED_HTTP_BINDS = frozenset({HTTP_HOST, CONTAINER_HTTP_HOST})
 DEFAULT_HTTP_PORT = 8765
 
 MIN_WAKE_COOLDOWN = timedelta(minutes=5)  # subarulink's own floor for update()
@@ -34,6 +38,17 @@ def flag(env: Mapping[str, str], name: str) -> bool:
 def _xdg(env: Mapping[str, str], variable: str, fallback: str) -> Path:
     base = env.get(variable)
     return (Path(base) if base else Path.home() / fallback) / APP_NAME
+
+
+def bind_setting(env: Mapping[str, str]) -> str:
+    """The address HTTP listens on. Loopback unless a container asks for every interface."""
+    raw = (env.get("SUBARU_MCP_BIND") or HTTP_HOST).strip() or HTTP_HOST
+    if raw not in ALLOWED_HTTP_BINDS:
+        raise CarError(
+            errors.AUTH_NOT_CONFIGURED,
+            "SUBARU_MCP_BIND must be 127.0.0.1 (default) or 0.0.0.0 (container).",
+        )
+    return raw
 
 
 def int_setting(env: Mapping[str, str], name: str, default: int, minimum: int) -> int:
@@ -60,6 +75,7 @@ class Settings:
     command_cooldown: timedelta = DEFAULT_COMMAND_COOLDOWN
     command_daily_cap: int = DEFAULT_COMMAND_DAILY_CAP
     base_url: str | None = None  # public https URL, without the final /mcp, for HTTP mode
+    http_bind: str = HTTP_HOST
     http_port: int = DEFAULT_HTTP_PORT
     github_login: str | None = None
     github_user_id: int | None = None
@@ -96,6 +112,7 @@ class Settings:
                 env, "SUBARU_COMMAND_DAILY_CAP", DEFAULT_COMMAND_DAILY_CAP, 0
             ),
             base_url=(env.get("SUBARU_MCP_BASE_URL") or "").strip().rstrip("/") or None,
+            http_bind=bind_setting(env),
             http_port=int_setting(env, "SUBARU_MCP_PORT", DEFAULT_HTTP_PORT, 1024),
             github_login=(env.get("SUBARU_MCP_GITHUB_LOGIN") or "").strip() or None,
             github_user_id=int_setting(env, "SUBARU_MCP_GITHUB_USER_ID", 0, 0) or None,

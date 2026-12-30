@@ -15,7 +15,7 @@ from fastmcp.server.auth.providers.github import GitHubTokenVerifier
 from fastmcp.server.auth.redirect_validation import validate_redirect_uri
 
 from subaru_mcp import errors, http
-from subaru_mcp.config import HTTP_HOST, Settings
+from subaru_mcp.config import CONTAINER_HTTP_HOST, HTTP_HOST, Settings
 from subaru_mcp.errors import CarError
 from subaru_mcp.http import OAuthSecrets, load_oauth_secrets, load_or_create_signing_key
 from subaru_mcp.redact import redact
@@ -191,11 +191,22 @@ def test_oauth_secrets_resolve_like_the_others_and_are_scrubbed(http_settings):
     assert FAKE_CLIENT_SECRET not in redact(f"exchange failed with {FAKE_CLIENT_SECRET}")
 
 
-def test_the_listen_address_is_loopback_and_not_configurable():
+def test_the_listen_address_defaults_to_loopback():
     assert HTTP_HOST == "127.0.0.1"
     settings = Settings.from_env({"SUBARU_MCP_HOST": "0.0.0.0", "HOST": "0.0.0.0"})  # noqa: S104
-    assert not hasattr(settings, "host") and not hasattr(settings, "http_host")
+    assert settings.http_bind == HTTP_HOST
     assert settings.http_port == 8765
+
+
+def test_a_container_may_bind_every_interface():
+    settings = Settings.from_env({"SUBARU_MCP_BIND": CONTAINER_HTTP_HOST})
+    assert settings.http_bind == CONTAINER_HTTP_HOST
+
+
+def test_any_other_bind_address_is_refused():
+    with pytest.raises(CarError) as raised:
+        Settings.from_env({"SUBARU_MCP_BIND": "192.0.2.7"})
+    assert "SUBARU_MCP_BIND" in raised.value.message
 
 
 def test_signing_key_is_created_once_private_and_reused(http_settings):

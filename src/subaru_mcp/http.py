@@ -1,8 +1,10 @@
 """Streamable HTTP with GitHub sign-in, for the Claude apps and other agent platforms.
 
-The server listens on loopback only; a tunnel (Tailscale Funnel) carries public
-HTTPS to it, directly or through a reverse proxy that serves it under a path prefix.
-Nothing here starts or configures either.
+The server listens on loopback by default; a tunnel (Tailscale Funnel) carries
+public HTTPS to it, directly or through a reverse proxy that serves it under a
+path prefix. A container may bind every interface so Docker can publish the port
+on the host's loopback, or a proxy on the same Docker network can reach it.
+Nothing here starts or configures the tunnel or the proxy.
 
 Access model: this server is an OAuth proxy in front of one GitHub OAuth app.
 An MCP client is sent to GitHub to sign in, and gets a token from this server
@@ -28,7 +30,7 @@ from fastmcp.server.auth.providers.github import GitHubTokenVerifier
 from pydantic import AnyHttpUrl
 
 from subaru_mcp import errors
-from subaru_mcp.config import HTTP_HOST, Settings
+from subaru_mcp.config import Settings
 from subaru_mcp.errors import CarError
 from subaru_mcp.private_files import ensure_private_dir, read_private_file, write_private_file
 from subaru_mcp.redact import register_secret
@@ -337,7 +339,7 @@ def run_http(server: FastMCP, settings: Settings) -> None:
         raise CarError(errors.AUTH_NOT_CONFIGURED, "Refusing to serve HTTP without auth.")
     _LOGGER.info(
         "Serving MCP on http://%s:%d%s for %s",
-        HTTP_HOST,
+        settings.http_bind,
         settings.http_port,
         MCP_PATH,
         settings.base_url,
@@ -350,7 +352,7 @@ def run_http(server: FastMCP, settings: Settings) -> None:
     )
     server.run(
         transport="http",
-        host=HTTP_HOST,
+        host=settings.http_bind,
         port=settings.http_port,
         path=MCP_PATH,
         show_banner=False,

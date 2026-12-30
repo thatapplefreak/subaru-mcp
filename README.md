@@ -118,9 +118,11 @@ MCP client ──https──> tunnel (Tailscale Funnel) ──http──> 127.0.
                                                             └─ sign-in ──> GitHub OAuth app
 ```
 
-The server always listens on `127.0.0.1`; that is not configurable. It refuses
-to start in HTTP mode unless the public URL, the allowed GitHub account and the
-OAuth app secrets are all present.
+On the host the server always listens on `127.0.0.1`. A container sets
+`SUBARU_MCP_BIND=0.0.0.0` so the published port, kept on the host's loopback,
+or a proxy on the same Docker network, can reach it. Any other bind address is
+refused. It refuses to start in HTTP mode unless the public URL, the allowed
+GitHub account and the OAuth app secrets are all present.
 
 **Who gets in.** One GitHub account, matched by numeric ID *and* login, checked
 at sign-in and again on every request. A signed-in client can only be sent back
@@ -185,6 +187,9 @@ Steps:
    `<base URL>/mcp`. Sign in with GitHub when prompted.
 
 To cut off access at once: `tailscale funnel reset`, or stop the service.
+
+A container is an alternative to the systemd unit: [docs/container.md](docs/container.md).
+The tunnel and reverse proxy stay outside the image.
 
 Expect internet scanners to probe the public URL within hours. They get `401`
 or `404`.
@@ -471,6 +476,7 @@ uv run subaru-mcp                     # stdio
 uv run subaru-mcp --transport http    # loopback HTTP; needs the settings above
 uv run pytest        # mocks only; a fixture blocks real network connections
 uv run ruff check . && uv run ruff format --check .
+docker build -t subaru-mcp:local .    # image only; see docs/container.md
 ```
 
 `tests/test_subarulink_contract.py` runs the real `subarulink` package against

@@ -1,0 +1,71 @@
+# subaru-mcp as a container. Alternative to deploy/subaru-mcp.service.
+# The tunnel and reverse proxy stay outside this file. A later combined stack
+# can include this service: keep the service name, volumes and network names.
+#
+#   docker compose build
+#   docker compose up -d
+#
+# While the systemd unit still holds 127.0.0.1:8765, publish a free port:
+#   SUBARU_MCP_PUBLISH_PORT=18765 docker compose up -d
+#
+# Settings: env / env_file. Secrets: env_file or Docker secrets, never the image.
+name: subaru-mcp
+
+services:
+  subaru-mcp:
+    image: subaru-mcp:local
+    build: .
+    restart: unless-stopped
+    user: "${SUBARU_MCP_UID:-10001}:${SUBARU_MCP_GID:-10001}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      SUBARU_MCP_TRANSPORT: http
+      SUBARU_MCP_BIND: "0.0.0.0"
+      SUBARU_MCP_PORT: "8765"
+      XDG_CONFIG_HOME: /config
+      XDG_STATE_HOME: /state
+      HOME: /tmp
+    env_file:
+      - path: ${SUBARU_MCP_SERVER_ENV:-./deploy/container.server.env.example}
+        required: false
+      - path: ${SUBARU_MCP_SECRETS_ENV:-}
+        required: false
+    volumes:
+      - subaru-mcp-state:/state
+      - subaru-mcp-config:/config
+      # Optional: bind-mount the host files used by the systemd unit.
+      # Then run as the host user (SUBARU_MCP_UID / SUBARU_MCP_GID) so the
+      # 0600 checks pass. Named volumes above are the default.
+      # - ${HOME}/.config/subaru-mcp:/config/subaru-mcp
+      # - ${HOME}/.local/state/subaru-mcp:/state/subaru-mcp
+    expose:
+      - "8765"
+    ports:
+      # Host loopback only. A proxy container on network subaru-mcp can ignore
+      # this publish and reach http://subaru-mcp:8765 instead.
+      - "127.0.0.1:${SUBARU_MCP_PUBLISH_PORT:-8765}:8765"
+    networks:
+      - subaru-mcp
+    healthcheck:
+      test: ["CMD", "python", "/usr/local/bin/subaru-mcp-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+networks:
+  subaru-mcp:
+    name: subaru-mcp
+    driver: bridge
+
+volumes:
+  subaru-mcp-state:
+    name: subaru-mcp-state
+  subaru-mcp-config:
+    name: subaru-mcp-config

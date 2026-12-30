@@ -14,6 +14,8 @@ wheels/
 *.env
 secrets*
 !*.env.example
+container.secrets.env
+container.server.env
 device_id
 wake_log.json
 command_log.json

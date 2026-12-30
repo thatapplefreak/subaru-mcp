@@ -23,7 +23,7 @@ This file is the standing brief for AI coding assistants working in this reposit
 - Remote MCP clients reach the server from the internet, so it needs a public **HTTPS** URL from a tunnel (Tailscale Funnel by default).
 - **Never expose the server without auth.** It can unlock a car.
 - OAuth 2.1 for MCP clients, through an OAuth proxy to GitHub that allows only the one configured GitHub account, matched by numeric ID and login.
-- Bind the app to localhost; only the tunnel faces the internet.
+- Bind the app to localhost; only the tunnel faces the internet. A container may set `SUBARU_MCP_BIND=0.0.0.0` so Docker can publish that port on the host's loopback, or a proxy on the same Docker network can reach it.
 - The base URL may carry a path prefix, for a reverse proxy that shares one host name between servers and strips the prefix before forwarding (README, "Sharing one host name"). The address clients use is the base URL plus `/mcp`.
 
 ## Secrets
@@ -66,6 +66,7 @@ Controls (disabled unless `SUBARU_ENABLE_CONTROLS=true`; unlock behind its own f
 ## Deployment
 
 - Runs as a systemd user service (`deploy/subaru-mcp.service`). Restart on failure; logs to journald with secrets scrubbed.
+- A container image (`Dockerfile`, `compose.yaml`, `docs/container.md`) is an alternative. Same settings names, state on a volume, secrets at runtime, port published on localhost only unless a proxy container shares the Compose network.
 - The tunnel runs separately from the service.
 - Machine-specific settings live in `~/.config/subaru-mcp/`, never in the repo.
 
